@@ -11,3 +11,8 @@
 # Editor / OS noise
 .DS_Store
 *~
+
+# Verovio build artefacts (never committed)
+build-host/
+build-arm/
+bin/
