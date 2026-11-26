@@ -1,94 +1,175 @@
-# ABC score viewer
+# Score viewer
 
-Preuve de concept : lecture d'un fichier de notation musicale textuelle **ABC**
-et affichage de la partition dans KOReader, sans code natif ni compilation.
+Lecture de fichiers de notation musicale dans KOReader et affichage de la
+partition en pleine page sur l'écran e-ink.
 
-## Installation
+Deux moteurs, sélectionnables dans le menu :
 
-Copier tout le répertoire du plugin dans le dossier `plugins/` de
-KOReader :
+| Moteur | Entrées | Sortie | Dépendances |
+|---|---|---|---|
+| **Verovio** (binaire natif) | `.abc`, `.xml`, `.musicxml`, `.mei` | SVG (une page d'écran par page) | binaire Verovio + ses ressources |
+| **Lua pur** (repli intégré) | `.abc` uniquement | SVG | aucune |
+
+Le moteur Verovio est utilisé dès que son binaire est installé ; le moteur Lua
+reste le repli automatique quand le binaire est absent, échoue ou dépasse son
+délai. C'est aussi le seul moteur fonctionnel pour comparer les rendus sur
+l'appareil.
+
+## Installation du plugin
+
+Copier tout le répertoire du plugin dans le dossier `plugins/` de KOReader :
 
 ```sh
 cp -r score.koplugin /chemin/vers/koreader/plugins/
 ```
 
-Puis redémarrer KOReader. Aucun autre fichier du dépôt n'est modifié ;
-pour désinstaller, supprimer le répertoire `plugins/score.koplugin/`.
+Puis redémarrer KOReader. Aucun autre fichier du dépôt n'est modifié ; pour
+désinstaller, supprimer le répertoire `plugins/score.koplugin/`.
 
-## Autonomie
+## Installation du moteur Verovio (facultative)
 
-Le plugin est **autonome** : il possède sa propre arborescence git
-(`.git` dans `plugins/score.koplugin/`), son parseur ABC et son moteur de
-rendu SVG ne dépendent d'aucun fichier du dépôt KOReader, et il n'écrit
-rien hors de son cache. Il peut donc être versionné, copié ou publié
-indépendamment de KOReader. À l'exécution, il utilise naturellement les
-API frontend de KOReader (menu, visualiseur d'images, stockage), comme
-tout plugin.
+Le plugin ne contient **aucun binaire compilé** : il faut compiler Verovio une
+fois et déposer le résultat dans `plugins/score.koplugin/bin/`. La compilation
+est décrite dans [`tools/README.md`](tools/README.md).
 
-## Tests
+Emplacements reconnus, par ordre de préférence :
 
-Les tests unitaires sont inclus dans le plugin et se lancent depuis son
-répertoire, sans dépendance à la racine du dépôt KOReader :
+| Fichier | Rôle |
+|---|---|
+| `bin/verovio-arm` | binaire ARM (Kobo, `ffi.arch == "arm"`) |
+| `bin/verovio` | binaire hôte (poste de développement) |
+
+Le binaire est testé au premier démarrage du plugin (`verovio -v`) : un binaire
+compilé pour une autre architecture, ou dont une bibliothèque partagée manque,
+est ignoré et le plugin repasse en mode Lua (aucun plantage).
+
+Les ressources (fonts, feuilles de style) doivent être présentes dans l'un de
+ces répertoires, relatif au plugin :
+
+| Répertoire | Taille | Contenu |
+|---|---|---|
+| `vendor/verovio/data/` | ~12 Mo | arborescence complète du sous-module |
+| `verovio-data/` | ~6,5 Mo | sous-ensemble suffisant (voir ci-dessous) |
+| `bin/verovio-data/` | ~6,5 Mo | idem, au même niveau que le binaire |
+
+Sous-ensemble de ressources suffisant pour une Kobo Mini (6,5 Mo, vérifié :
+rendu identique à l'arborescence complète) :
 
 ```sh
-cd plugins/score.koplugin
-busted test/
+mkdir -p verovio-data
+cp -r vendor/verovio/data/Bravura* \
+      vendor/verovio/data/Leipzig* \
+      vendor/verovio/data/text \
+      vendor/verovio/data/tuning-glyphnames.json \
+      verovio-data/
 ```
 
-Analyse statique optionnelle :
+`Bravura` **et** `Leipzig` sont tous deux nécessaires : Verovio charge Bravura
+au démarrage et Leipzig comme fonte par défaut ; si l'une des deux manque, il
+refuse de charger quoi que ce soit.
 
-```sh
-luacheck --std luajit+busted \
-    abc_parser.lua svg_renderer.lua main.lua _meta.lua test/score_parser_spec.lua
-```
+Coût total sur l'appareil : **2,5 Mo** (binaire ARM stripé) **+ 6,5 Mo** de
+ressources (ou 12 Mo avec l'arborescence complète).
 
-## Activation
+Le binaire s'exécute par `fork`/`exec` depuis KOReader, sans shell : aucun
+fichier de configuration système n'est lu ou écrit.
+
+## Activation et menu
 
 Le plugin est un plugin utilisateur placé dans `plugins/score.koplugin/`.
 Il est découvert automatiquement au démarrage de KOReader.
 
 1. Lancer KOReader.
 2. Menu principal → **Outils** → **Plugins** : vérifier que
-   « ABC score viewer » est activé.
-3. Le menu **Outils** contient alors **ABC score viewer**.
+   « Score viewer » est activé.
+3. Le menu **Outils** contient alors **Score viewer**, avec :
+   - **Open a score file…** : choisir un fichier `.abc`, `.xml`,
+     `.musicxml` ou `.mei` avec l'explorateur. Le dernier répertoire utilisé
+     est mémorisé dans le fichier de réglages interne au plugin (voir
+     « Cache »), et non dans les réglages globaux de KOReader.
+   - **Show bundled example (Ode to Joy)** : ouvrir
+     `samples/ode_to_joy.abc`.
+   - **Render engine: Verovio / Lua** : forcer l'un ou l'autre moteur, ce qui
+     permet de comparer les deux rendus sur la Kobo. L'entrée Verovio est
+     grisée quand le binaire n'est pas installé.
+4. Le visualiseur d'images standard s'ouvre. Quand plusieurs pages sont
+   nécessaires, utiliser les boutons du visualiseur ou les touches de
+   changement de page (flèches) : il n'y a **pas** de balayage horizontal pour
+   changer de page.
 
-Pour désinstaller, supprimer le répertoire `plugins/score.koplugin/` ;
-aucun autre fichier du dépôt n'est modifié.
+Le choix du moteur est enregistré dans `<data dir>/score_cache/settings.lua`
+(clé `use_verovio`). En l'absence de cette clé, Verovio est choisi s'il est
+installé, sinon le moteur Lua.
 
-## Utilisation
+## Formats et moteurs
 
-- **Open an ABC file…** : choisir un fichier `.abc` avec l'explorateur.
-  Le dernier répertoire utilisé est mémorisé dans un petit fichier de
-  réglages interne au plugin (voir « Cache » ci-dessous), et non dans les
-  réglages globaux de KOReader.
-- **Show bundled example (Ode to Joy)** : ouvrir
-  `samples/ode_to_joy.abc`.
-- Le visualiseur d'images standard s'ouvre. Quand plusieurs pages sont
-  nécessaires, utiliser les boutons du visualiseur ou les touches de
-  changement de page (flèches) : il n'y a **pas** de balayage horizontal
-  pour changer de page. Le titre du fichier est affiché dans la barre.
+- **`.abc`** : les deux moteurs. Verovio engrave la notation complète (accords,
+  liaisons, paroles, plusieurs voix…) ; le moteur Lua ne couvre que le
+  sous-ensemble décrit plus bas.
+- **`.xml` / `.musicxml`** : Verovio uniquement (MusicXML en entrée ; Verovio
+  ne sait pas *exporter* du MusicXML).
+- **`.mei`** : Verovio uniquement.
+
+Un fichier dont l'extension n'est pas reconnue est refusé avec un message
+explicite. Choisir le moteur Lua pour un fichier non-ABC affiche également un
+message expliquant qu'il faut installer Verovio.
+
+Page produite : le SVG fait exactement la taille de l'écran (600×800 sur la
+Kobo Mini), avec `--scale 70` (espace de portée ≈ 5 px) et sans en-tête ni
+pied de page.
+
+## Robustesse
+
+- **Délai maximal** : le processus Verovio est tué au bout de 60 s
+  (`Verovio.DEFAULT_TIMEOUT`) et un `InfoMessage` l'annonce. Le groupe de
+  processus entier est tué, pas seulement le lanceur.
+- **Code de sortie non nul** : message explicite (`Verovio failed (exit code
+  N)`), puis repli sur le moteur Lua si le fichier est un ABC. Si des pages ont
+  été produites malgré tout, elles sont affichées avec un avertissement.
+- **Binaire absent** et fichier ABC : rendu Lua, avec un avertissement
+  silencieux mais visible au-dessus du visualiseur indiquant que Verovio n'est
+  pas installé.
+- **Fichier trop gros** : refus au-delà de 8 Mo (`Verovio.MAX_INPUT_SIZE`) pour
+  préserver la RAM d'un appareil à 256 Mo.
+- **Plafonds** : au plus 50 pages affichées par partition et au plus 64
+  fichiers dans le cache (voir ci-dessous).
+- **Fichiers temporaires** : la copie du fichier d'entrée dans le cache et les
+  SVG bruts de Verovio sont renommés/supprimés en fin de rendu ; en cas
+  d'échec ou de délai dépassé, seuls les SVG renommés du cache subsistent et ils
+  restent soumis à la purge.
+- **Non bloquant** : l'attente du processus se fait dans une coroutine qui rend
+  la main à l'UI (`UIManager:scheduleIn`), l'interface reste donc réactive ;
+  un message « Rendering score with Verovio… » n'apparaît que si le rendu dure
+  plus d'une seconde.
 
 ## Cache et fichiers écrits
 
-Les pages SVG sont écrites dans `<data dir>/score_cache/`, sous le nom
-`score_<hash>_pN.svg`, et le dernier répertoire choisi dans
-`<data dir>/score_cache/settings.lua`. Elles sont régénérées quand le
-fichier source ou les dimensions de l'écran changent.
+Les pages SVG sont écrites dans `<data dir>/score_cache/` sous la forme
+`score_<hash>_p<N>.svg`, et les réglages dans
+`<data dir>/score_cache/settings.lua`. Le `<hash>` inclut le nom du fichier, sa
+date de modification, sa taille, les dimensions de l'écran et le moteur : les
+pages sont régénérées quand l'un de ces éléments change, et les pages d'un
+moteur ne sont jamais réutilisées par l'autre.
 
 Le cache est borné : au plus 64 fichiers, les plus anciens (par date de
-modification) étant supprimés silencieusement avant chaque nouvelle
-écriture. Seuls les fichiers réguliers de `score_cache/` sont concernés, et
-`settings.lua` n'est jamais supprimé.
+modification) étant supprimés silencieusement avant chaque nouvelle écriture,
+puis une seconde fois après le rendu. Seuls les fichiers réguliers de
+`score_cache/` sont concernés, et `settings.lua` n'est jamais supprimé. Les
+SVG produits par Verovio suivent exactement la même règle que ceux du moteur
+Lua, puisqu'ils sont renommés au même schéma avant d'être affichés.
 
 ### Ce que le plugin n'écrit jamais hors de son cache
 
 Le plugin n'écrit **aucun** fichier en dehors de `<data dir>/score_cache/` :
-ni dans le répertoire du plugin, ni dans le répertoire du fichier ABC, ni
-dans les réglages globaux de KOReader. Il ne modifie pas `G_reader_settings`
-et ne crée aucun fichier temporaire ailleurs. Supprimer le répertoire du
-plugin (et éventuellement `<data dir>/score_cache/`) suffit à tout retirer.
+ni dans le répertoire du plugin, ni dans le répertoire du fichier de
+partition, ni dans les réglages globaux de KOReader. Il ne modifie pas
+`G_reader_settings` et ne crée aucun fichier temporaire ailleurs. Supprimer le
+répertoire du plugin (et éventuellement `<data dir>/score_cache/`) suffit à
+tout retirer.
 
-## Sous-ensemble ABC supporté
+## Sous-ensemble ABC du moteur Lua (repli)
+
+Utilisé uniquement quand Verovio est absent, échoue ou est forcé sur « Lua ».
 
 - En-têtes `X:`, `T:`, `M:`, `L:`, `K:` (`K:` obligatoire, il termine les
   en-têtes). `L:` par défaut : `1/16` si la mesure est inférieure à `3/4`,
@@ -108,25 +189,56 @@ plugin (et éventuellement `<data dir>/score_cache/`) suffit à tout retirer.
 - Décorations `!…!`, annotations `"…"`, accords (crochets) : les décorations
   et annotations sont ignorées ; un accord `[…]` produit une erreur explicite.
 
-Non supporté (volontairement, pour cette preuve de concept) :
-signatures de clé (les dièses/bémols de l'armure ne sont pas dessinés),
-paroles `w:`, portées multiples, accords, liaisons, reprises développées,
-chiffrage de mesure, transposition.
+### Limites explicites du repli Lua
+
+Non supporté (volontairement, preuve de concept mono-portée) :
+
+- signatures de clé : les dièses/bémols de l'armure ne sont **pas** dessinés ;
+- paroles `w:` ;
+- portées multiples et polyphonie ;
+- accords (erreur explicite), liaisons, reprises développées ;
+- chiffrage de mesure, transposition, ornements, nuances, tempo ;
+- mesures irrégulières/pickup, armures changeantes ;
+- triolets : le marqueur est ignoré, les durées ne sont pas ajustées ;
+- rythme brisé approximatif ;
+- aucune sortie MusicXML ni MEI : le repli ne lit que l'ABC.
+
+Pour tous ces cas, le moteur Verovio est nécessaire.
+
+## Tests
+
+Les tests unitaires sont inclus dans le plugin et se lancent depuis son
+répertoire, sans dépendance à la racine du dépôt KOReader ni binaire Verovio
+(les accès processus/fichiers/heure du pont Verovio sont injectés et simulés) :
+
+```sh
+cd plugins/score.koplugin
+busted test/
+```
+
+Analyse statique optionnelle :
+
+```sh
+luacheck --std luajit+busted \
+    abc_parser.lua svg_renderer.lua verovio.lua main.lua _meta.lua test/
+```
 
 ## Limites connues
 
-- Rendu monochrome simplifié : clé de sol stylisée en tracés, hampes,
-  crochets, altérations et silences dessinés en SVG.
-- Pas de texte dans le SVG (compatibilité lunasvg/nanosvg de KOReader).
-- Les mesures sont réparties par système selon leur densité ; une mesure
-  peut donc changer de système entre deux versions.
-- Le rendu est optimisé pour l'écran 600×800 de la Kobo Mini mais utilise
-  les dimensions réelles de l'écran.
-- Bornes mémoire : fichier ABC limité à 512 Ko, 64 notes maximum par
-  mesure et 50 pages maximum par partition. Au-delà, le plugin affiche un
-  message de troncature au lieu de générer sans limite ; un fichier trop
-  gros ou binaire/non-UTF8 est refusé avec un message explicite.
-- Les pages sont rendues et écrites une par une, jamais toutes conservées
-  en mémoire ; le visualiseur recharge ensuite chaque SVG depuis le disque.
-- Navigation : boutons du visualiseur ou touches de changement de page ;
-  pas de balayage horizontal.
+- Rendu monochrome. Le SVG produit par Verovio utilise des `<g>`/`<use>`
+  (glyphes) ; il a été vérifié hors appareil que le rendu NanoSVG de KOReader
+  l'affiche correctement, mais l'affichage réel sur la Kobo Mini (crengine) n'a
+  pas encore été testé.
+- Verovio génère **toutes** les pages avant que le plafond de 50 pages ne soit
+  appliqué : les pages en trop sont supprimées juste après, mais elles ont été
+  écrites.
+- Verovio 6.4.1 plante (SIGSEGV) sur une entrée ABC invalide ; le plugin le
+  signale (`exit code 139`) et repasse au moteur Lua, qui affiche alors une
+  erreur de syntaxe claire.
+- Le moteur Lua reste optimisé pour l'écran 600×800 de la Kobo Mini mais
+  utilise les dimensions réelles de l'écran ; bornes mémoire du moteur Lua :
+  fichier ABC limité à 512 Ko, 64 notes maximum par mesure et 50 pages maximum
+  par partition.
+- Le rendu Verovio est plus gourmand que le rendu Lua : compter plusieurs
+  secondes par partition sur une Kobo Mini, et un message d'attente si le rendu
+  dépasse une seconde.

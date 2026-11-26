@@ -1,13 +1,22 @@
 --[[--
-ABC score viewer plugin.
+Score viewer plugin.
 
-Reads a small subset of ABC notation, turns it into plain SVG pages and
-displays them with the standard KOReader image stack.
+Two rendering engines, in this order:
+
+  * Verovio (native binary): reads ABC, MusicXML and MEI files, and is used
+    whenever `bin/verovio-arm` (or `bin/verovio`) and its resource directory
+    are present. This is the only engine able to open MusicXML or MEI.
+  * Lua (built-in): reads the small ABC subset handled by `abc_parser.lua`
+    and draws SVG pages with `svg_renderer.lua`. Always available, used as a
+    fallback whenever Verovio is missing, fails or times out.
+
+Both engines write their SVG pages into `<data dir>/score_cache/` and display
+them with the standard KOReader image stack.
 
 Everything lives in this plugin directory; remove the directory to restore
 the original KOReader state. The only files written outside the source
-directory are SVG pages and a small settings file inside
-`<data dir>/score_cache/`.
+directory are SVG pages, temporary input copies and a small settings file
+inside `<data dir>/score_cache/`.
 ]]
 
 local DataStorage = require("datastorage")
@@ -19,6 +28,7 @@ local RenderImage = require("ui/renderimage")
 local Screen = require("device").screen
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
+local ffi = require("ffi")
 local ffiUtil = require("ffi/util")
 local lfs = require("libs/libkoreader-lfs")
 local md5 = require("ffi/sha2").md5
@@ -27,9 +37,13 @@ local T = ffiUtil.template
 
 local AbcParser = require("abc_parser")
 local SvgRenderer = require("svg_renderer")
+local Verovio = require("verovio")
 
 local MAX_CACHE_FILES = 64
 local SETTINGS_FILE = "settings.lua"
+-- The rendering notice is only shown when rendering takes a while: on small
+-- scores the whole thing is over before the info message could even appear.
+local RENDER_NOTICE_DELAY = 1
 
 local Score = WidgetContainer:extend{
     name = "score",
@@ -40,13 +54,30 @@ function Score:init()
     self.ui.menu:registerToMainMenu(self)
 end
 
+--- Existence predicate handed to the Verovio helpers: the resource directory
+-- and the executable are both accepted, and the executable must be runnable.
+local function entryExists(path)
+    local mode = lfs.attributes(path, "mode")
+    if mode == "directory" then return true end
+    if not mode then return false end
+    return ffiUtil.isExecutable(path) == true
+end
+
+--- Last check before trusting a Verovio binary: run it. A binary built for
+-- another architecture (the ARM build on a development machine, or the
+-- reverse) fails here immediately, and so does a missing shared library.
+-- Blocking, but only once per session and it takes milliseconds.
+local function binaryRuns(path)
+    return ffiUtil.execute(path, "-v") == 0
+end
+
 function Score:addToMainMenu(menu_items)
     menu_items.score_viewer = {
-        text = _("ABC score viewer"),
+        text = _("Score viewer"),
         sorting_hint = "more_tools",
         sub_item_table = {
             {
-                text = _("Open an ABC file…"),
+                text = _("Open a score file…"),
                 callback = function()
                     self:chooseFile()
                 end,
@@ -57,16 +88,67 @@ function Score:addToMainMenu(menu_items)
                     self:openScore(ffiUtil.joinPath(self.path, "samples/ode_to_joy.abc"))
                 end,
             },
+            {
+                text = _("Render engine: Verovio / Lua"),
+                sub_item_table = {
+                    {
+                        text = _("Verovio (native binary)"),
+                        checked_func = function()
+                            return self:preferredEngine() == "verovio"
+                        end,
+                        enabled_func = function()
+                            return self:verovioSetup() ~= nil
+                        end,
+                        callback = function()
+                            self:setEngine("verovio")
+                        end,
+                    },
+                    {
+                        text = _("Lua (built-in, ABC only)"),
+                        checked_func = function()
+                            return self:preferredEngine() == "lua"
+                        end,
+                        callback = function()
+                            self:setEngine("lua")
+                        end,
+                    },
+                },
+            },
         },
     }
 end
 
-function Score:showError(message)
+function Score:showMessage(message)
     UIManager:show(InfoMessage:new{
         text = message,
         show_icon = true,
         timeout = 10,
     })
+end
+
+-- Shows an info message only if the action is still running after `delay`
+-- seconds. Returns a handle for hideDelayedInfo().
+local function showDelayedInfo(text, delay)
+    local notice = {}
+    notice.action = function()
+        notice.widget = InfoMessage:new{
+            text = text,
+            show_icon = false,
+            timeout = 0,
+        }
+        UIManager:show(notice.widget)
+    end
+    UIManager:scheduleIn(delay, notice.action)
+    return notice
+end
+
+local function hideDelayedInfo(notice)
+    if not notice then return end
+    UIManager:unschedule(notice.action)
+    if notice.widget then
+        UIManager:close(notice.widget)
+        notice.widget = nil
+    end
 end
 
 function Score:getCacheDir()
@@ -101,6 +183,14 @@ local function listCacheFiles(cache_dir)
     return entries
 end
 
+local function listCacheNames(cache_dir)
+    local names = {}
+    for _, entry in ipairs(listCacheFiles(cache_dir)) do
+        names[#names + 1] = entry.path:match("[^/]+$")
+    end
+    return names
+end
+
 --- Keeps score_cache bounded: before a new page is written, the oldest
 -- files are removed until one slot is free. Only regular files inside
 -- score_cache are considered, and the settings file is never removed.
@@ -127,7 +217,7 @@ end
 function Score:chooseFile()
     local cache_dir, cache_err = self:getCacheDir()
     if not cache_dir then
-        self:showError(T(_("Cannot create score cache:\n%1"), tostring(cache_err)))
+        self:showMessage(T(_("Cannot create score cache:\n%1"), tostring(cache_err)))
         return
     end
 
@@ -139,7 +229,7 @@ function Score:chooseFile()
         select_file = true,
         path = path,
         file_filter = function(filename)
-            return filename:lower():match("%.abc$") ~= nil
+            return Verovio.isSupportedPath(filename)
         end,
         onConfirm = function(file_path)
             local dir = file_path:match("^(.*)/")
@@ -152,27 +242,185 @@ function Score:chooseFile()
     })
 end
 
-function Score:openScore(file_path)
+--- Verovio binary and resources, detected (and probed) once per session.
+-- @treturn table|nil `{ binary = ..., resources = ... }`
+function Score:verovioSetup()
+    if self._verovio_setup == nil then
+        self._verovio_setup = Verovio.setup(self.path, entryExists, ffi.arch, binaryRuns) or false
+    end
+    return self._verovio_setup or nil
+end
+
+--- Engine preference stored in `<cache>/settings.lua`.
+-- When the setting is absent, Verovio is preferred as soon as it is installed.
+-- @treturn string "verovio" or "lua"
+function Score:preferredEngine()
+    local cache_dir = self:getCacheDir()
+    local use_verovio
+    if cache_dir then
+        local settings = LuaSettings:open(cache_dir .. "/" .. SETTINGS_FILE)
+        use_verovio = settings:readSetting("use_verovio")
+    end
+    if use_verovio == nil then
+        return self:verovioSetup() and "verovio" or "lua"
+    end
+    return use_verovio and "verovio" or "lua"
+end
+
+function Score:setEngine(engine)
+    local cache_dir, cache_err = self:getCacheDir()
+    if not cache_dir then
+        self:showMessage(T(_("Cannot create score cache:\n%1"), tostring(cache_err)))
+        return
+    end
+    local settings = LuaSettings:open(cache_dir .. "/" .. SETTINGS_FILE)
+    settings:saveSetting("use_verovio", engine == "verovio")
+    pcall(settings.flush, settings)
+    self:showMessage(engine == "verovio"
+        and _("Render engine: Verovio (native binary)")
+        or _("Render engine: Lua (built-in, ABC only)"))
+end
+
+local function scoreTitle(file_path)
+    local name = file_path:match("([^/]+)$") or file_path
+    return (name:gsub("%.[%w]+$", ""))
+end
+
+--- Pages are displayed with the usual image stack; `notices` are shown on
+-- top of the viewer when not empty.
+function Score:showPages(page_paths, title, notices)
+    local width = Screen:getWidth()
+    local height = Screen:getHeight()
+    -- The list-level flag is what ImageViewer honours to free each
+    -- BlitBuffer once it is no longer displayed.
+    local images = { image_disposable = true }
+    for index, svg_path in ipairs(page_paths) do
+        images[index] = function()
+            return RenderImage:renderImageFile(svg_path, false, width, height)
+        end
+    end
+
+    local viewer = ImageViewer:new{
+        image = images,
+        images_list_nb = #page_paths,
+        fullscreen = true,
+        with_title_bar = true,
+        title_text = (title ~= "" and title) or _("Score"),
+    }
+    UIManager:show(viewer)
+
+    if notices and #notices > 0 then
+        self:showMessage(table.concat(notices, "\n\n"))
+    end
+end
+
+--- Message explaining why the Verovio engine could not be used.
+function Score:verovioFailureMessage(kind, detail)
+    if kind == "timeout" then
+        return T(_("Verovio did not finish within %1 s and was stopped."),
+            tostring(Verovio.DEFAULT_TIMEOUT))
+    elseif kind == "exit" then
+        return T(_("Verovio failed (exit code %1)."), tostring(detail))
+    elseif kind == "no_output" then
+        return _("Verovio produced no page (the file may be invalid or unsupported).")
+    elseif kind == "too_large" then
+        return T(_("File too large for the score viewer (max %1 MB)."),
+            tostring(math.floor(Verovio.MAX_INPUT_SIZE / (1024 * 1024))))
+    elseif kind == "copy" then
+        return T(_("Cannot copy the score into the cache:\n%1"), tostring(detail))
+    elseif kind == "spawn" then
+        return _("Cannot start the Verovio process.")
+    else
+        return T(_("Verovio rendering failed (%1)."), tostring(kind or "internal"))
+    end
+end
+
+function Score:missingVerovioMessage()
+    return _("The Verovio engine is not installed.\nExpected bin/verovio-arm (or bin/verovio) and the vendor/verovio/data resource directory inside the plugin.")
+end
+
+--- Renders `file_path` with Verovio.
+-- @treturn table|nil page paths, or nil, kind, detail
+function Score:renderWithVerovio(file_path, format, cache_dir, setup)
+    local width = Screen:getWidth()
+    local height = Screen:getHeight()
+    local stat = lfs.attributes(file_path)
+    if not stat then
+        return nil, "copy", "cannot stat " .. file_path
+    end
+    if (stat.size or 0) > Verovio.MAX_INPUT_SIZE then
+        return nil, "too_large", stat.size
+    end
+
+    -- One cache name per (file, mtime, size, screen): changing the source or
+    -- the screen size invalidates the pages, the engine tag keeps Verovio and
+    -- Lua pages from ever sharing a name.
+    local hash = md5(string.format("verovio:%s:%s:%s:%dx%d",
+        file_path, tostring(stat.modification or 0), tostring(stat.size or 0), width, height))
+    local base = "score_" .. hash
+    local ext = (file_path:match("%.([%w]+)$") or format):lower()
+    local input_copy = string.format("%s/%s_in.%s", cache_dir, base, ext)
+
+    local copy_err = ffiUtil.copyFile(file_path, input_copy)
+    if copy_err then
+        return nil, "copy", copy_err
+    end
+
+    local notice = showDelayedInfo(_("Rendering score with Verovio…"), RENDER_NOTICE_DELAY)
+    local pages, kind, detail = Verovio.render{
+        binary = setup.binary,
+        resources = setup.resources,
+        input = input_copy,
+        dir = cache_dir,
+        -- Verovio writes <prefix>.svg or <prefix>_001.svg in `dir`, renamed
+        -- afterwards to <page_prefix><n>.svg so both engines share the same
+        -- page naming.
+        prefix = base .. "_raw",
+        page_prefix = base .. "_p",
+        format = format,
+        width = width,
+        height = height,
+        deps = {
+            listdir = function(dir) return listCacheNames(dir) end,
+        },
+        before_write = function()
+            pruneCache(cache_dir)
+        end,
+    }
+    hideDelayedInfo(notice)
+    os.remove(input_copy)
+
+    if pages then
+        pruneCache(cache_dir)
+    end
+    return pages, kind, detail
+end
+
+--- Built-in Lua engine: ABC only.
+function Score:renderWithLua(file_path, cache_dir, notices)
+    notices = notices or {}
+
+    -- Every error is reported together with the notices already collected,
+    -- so a Verovio failure is never silently replaced by a Lua error.
+    local function report(message)
+        notices[#notices + 1] = message
+        self:showMessage(table.concat(notices, "\n\n"))
+    end
+
     local ok, score, parse_err = pcall(AbcParser.parse_file, file_path)
     if not ok then
-        self:showError(T(_("Cannot parse ABC file:\n%1"), tostring(score)))
+        report(T(_("Cannot parse ABC file:\n%1"), tostring(score)))
         return
     end
     if not score then
-        self:showError(T(_("Cannot read ABC file:\n%1"), tostring(parse_err)))
-        return
-    end
-
-    local cache_dir, cache_err = self:getCacheDir()
-    if not cache_dir then
-        self:showError(T(_("Cannot create score cache:\n%1"), tostring(cache_err)))
+        report(T(_("Cannot read ABC file:\n%1"), tostring(parse_err)))
         return
     end
 
     local width = Screen:getWidth()
     local height = Screen:getHeight()
     local mtime = lfs.attributes(file_path, "modification") or 0
-    local basename = "score_" .. md5(string.format("%s:%s:%dx%d", file_path, tostring(mtime), width, height))
+    local basename = "score_" .. md5(string.format("lua:%s:%s:%dx%d", file_path, tostring(mtime), width, height))
     local opts = {
         width = width,
         height = height,
@@ -186,42 +434,102 @@ function Score:openScore(file_path)
 
     local wrote_ok, svg_paths, write_err = pcall(SvgRenderer.write_files, score, cache_dir, basename, opts)
     if not wrote_ok then
-        self:showError(T(_("Cannot render score:\n%1"), tostring(svg_paths)))
+        report(T(_("Cannot render score:\n%1"), tostring(svg_paths)))
         return
     end
     if not svg_paths or #svg_paths == 0 then
-        self:showError(T(_("Cannot render score:\n%1"), tostring(write_err)))
+        report(T(_("Cannot render score:\n%1"), tostring(write_err)))
         return
     end
-
-    -- The list-level flag is what ImageViewer honours to free each
-    -- BlitBuffer once it is no longer displayed.
-    local images = { image_disposable = true }
-    for index, svg_path in ipairs(svg_paths) do
-        images[index] = function()
-            return RenderImage:renderImageFile(svg_path, false, width, height)
-        end
-    end
-
-    local title = score.title
-    if not title or title == "" then
-        title = _("ABC score")
-    end
-    local viewer = ImageViewer:new{
-        image = images,
-        images_list_nb = #svg_paths,
-        fullscreen = true,
-        with_title_bar = true,
-        title_text = title,
-    }
-    UIManager:show(viewer)
 
     local truncated_pages = svg_paths.truncated_pages or 0
     local truncated_notes = score.truncated_notes or 0
     if truncated_pages > 0 or truncated_notes > 0 then
-        self:showError(T(_("Score truncated: %1 page(s) and %2 note(s) omitted."),
-            tostring(truncated_pages), tostring(truncated_notes)))
+        notices[#notices + 1] = T(_("Score truncated: %1 page(s) and %2 note(s) omitted."),
+            tostring(truncated_pages), tostring(truncated_notes))
     end
+
+    local title = score.title
+    if not title or title == "" then
+        title = scoreTitle(file_path)
+    end
+    self:showPages(svg_paths, title, notices)
+end
+
+--- Renders a score file with the best available engine.
+-- Runs in its own coroutine so the Verovio wait loop can yield to the UI.
+function Score:openScoreTask(file_path)
+    local cache_dir, cache_err = self:getCacheDir()
+    if not cache_dir then
+        self:showMessage(T(_("Cannot create score cache:\n%1"), tostring(cache_err)))
+        return
+    end
+
+    local format = Verovio.formatForPath(file_path)
+    if not format then
+        self:showMessage(_("Unsupported score file. Supported formats: .abc, .xml, .musicxml, .mei."))
+        return
+    end
+
+    local engine = self:preferredEngine()
+    local setup = self:verovioSetup()
+
+    if engine == "verovio" and setup then
+        local pages, kind, detail = self:renderWithVerovio(file_path, format, cache_dir, setup)
+        if pages then
+            local notices = {}
+            local truncated = pages.truncated_pages or 0
+            if truncated > 0 then
+                notices[#notices + 1] = T(_("Score truncated: %1 page(s) omitted."), tostring(truncated))
+            end
+            if pages.exit_code and pages.exit_code ~= 0 then
+                notices[#notices + 1] = T(_("Verovio reported exit code %1; the score may be incomplete."),
+                    tostring(pages.exit_code))
+            end
+            self:showPages(pages, scoreTitle(file_path), notices)
+            return
+        end
+        -- Verovio failed: report it, then use the Lua engine when possible.
+        local message = self:verovioFailureMessage(kind, detail)
+        if format == "abc" then
+            self:renderWithLua(file_path, cache_dir, { message .. "\n" .. _("Falling back to the built-in Lua engine.") })
+        else
+            self:showMessage(message)
+        end
+        return
+    end
+
+    if engine == "verovio" then
+        -- Verovio is preferred but cannot run (no binary, no resources, or an
+        -- unsupported extension): fall back to Lua when the file is an ABC.
+        local message = self:missingVerovioMessage()
+        if format == "abc" then
+            self:renderWithLua(file_path, cache_dir, { message .. "\n" .. _("Falling back to the built-in Lua engine.") })
+        else
+            self:showMessage(message)
+        end
+        return
+    end
+
+    if format ~= "abc" then
+        self:showMessage(_("The built-in Lua engine only reads ABC files.\nInstall the Verovio binary to open MusicXML or MEI files, or pick the Verovio engine in the menu."))
+        return
+    end
+    self:renderWithLua(file_path, cache_dir)
+end
+
+--- Entry point: starts openScoreTask() in a coroutine so the process wait
+-- loop can yield and keep the UI responsive.
+function Score:openScore(file_path)
+    local co = coroutine.create(function()
+        self:openScoreTask(file_path)
+    end)
+    UIManager:scheduleIn(0.1, function()
+        local ok, err = coroutine.resume(co)
+        if not ok then
+            self:showMessage(T(_("Cannot render score:\n%1"), tostring(err)))
+        end
+    end)
 end
 
 return Score
