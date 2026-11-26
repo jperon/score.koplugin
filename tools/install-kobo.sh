@@ -9,6 +9,7 @@
 #
 # The result contains everything the plugin needs on the device:
 #   *.lua                    plugin sources
+#   samples/                 bundled example score
 #   bin/verovio-arm          cross-compiled Verovio (stripped)
 #   verovio-data/            minimal Verovio resource subset (~6.5 MB)
 #
@@ -68,10 +69,12 @@ if [ "${missing}" -ne 0 ]; then
 fi
 
 echo "== deploying to ${DEST}"
-mkdir -p "${DEST}/bin" "${DEST}/verovio-data"
+mkdir -p "${DEST}/bin" "${DEST}/verovio-data" "${DEST}/samples"
 
-# Plugin sources (including _meta.lua); no documentation, tests or build tree.
+# Plugin sources (including _meta.lua) and the sample opened by the menu;
+# no documentation, tests or build tree.
 cp -f "${PLUGIN_DIR}"/*.lua "${DEST}/"
+cp -R "${PLUGIN_DIR}/samples/." "${DEST}/samples/"
 cp -f "${ARM_BINARY}" "${DEST}/bin/verovio-arm"
 chmod 755 "${DEST}/bin/verovio-arm"
 
@@ -87,6 +90,7 @@ cp -R \
 # Re-check the produced tree: a truncated copy must not reach the device.
 for file in \
     main.lua verovio.lua abc_parser.lua svg_renderer.lua _meta.lua \
+    samples/ode_to_joy.abc \
     bin/verovio-arm verovio-data/Bravura/E050.xml verovio-data/Leipzig/E050.xml \
     verovio-data/Bravura.css verovio-data/Leipzig.css \
     verovio-data/text/Times.xml verovio-data/tuning-glyphnames.json; do
