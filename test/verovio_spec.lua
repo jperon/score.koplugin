@@ -258,6 +258,80 @@ describe("Verovio command line", function()
     end)
 end)
 
+describe("Verovio layout options", function()
+    local function optionValue(argv, option)
+        for index, arg in ipairs(argv) do
+            if arg == option then return argv[index + 1], index end
+        end
+    end
+
+    it("adds all six layout options before -o, in LAYOUT_OPTIONS order", function()
+        local layout = {
+            spacing_staff = 20,
+            spacing_system = 12,
+            page_margin_top = 10,
+            page_margin_bottom = 11,
+            page_margin_left = 12,
+            page_margin_right = 13,
+        }
+        assert.are.equal(6, #Verovio.LAYOUT_OPTIONS)
+        local argv = Verovio.buildArgv(spec_with{ layout = layout })
+        local output_index
+        for index, arg in ipairs(argv) do
+            if arg == "-o" then output_index = index break end
+        end
+        assert.is_number(output_index)
+        local previous = 0
+        for _, definition in ipairs(Verovio.LAYOUT_OPTIONS) do
+            local value, index = optionValue(argv, definition.option)
+            assert.are.equal(tostring(layout[definition.key]), value)
+            assert.is_true(index > previous)
+            assert.is_true(index + 1 < output_index)
+            previous = index + 1
+        end
+    end)
+
+    it("clamps and rounds layout values, and emits only the keys present", function()
+        local argv = Verovio.buildArgv(spec_with{ layout = {
+            spacing_staff = 100,
+            spacing_system = -3,
+            page_margin_top = 10.6,
+            page_margin_bottom = "42",
+            page_margin_left = 2.4,
+            page_margin_right = 1.5,
+        } })
+        assert.are.equal("48", optionValue(argv, "--spacing-staff"))
+        assert.are.equal("0", optionValue(argv, "--spacing-system"))
+        assert.are.equal("11", optionValue(argv, "--page-margin-top"))
+        assert.are.equal("42", optionValue(argv, "--page-margin-bottom"))
+        assert.are.equal("2", optionValue(argv, "--page-margin-left"))
+        assert.are.equal("2", optionValue(argv, "--page-margin-right"))
+
+        local partial = Verovio.buildArgv(spec_with{ layout = { spacing_system = 7 } })
+        assert.are.equal("7", optionValue(partial, "--spacing-system"))
+        assert.is_nil(optionValue(partial, "--spacing-staff"))
+        assert.is_nil(optionValue(partial, "--page-margin-top"))
+    end)
+
+    it("keeps the old argv when no layout is given", function()
+        local expected = {
+            "/plugin/bin/verovio-arm",
+            "-r", "/plugin/vendor/verovio/data",
+            "-f", "abc",
+            "-t", "svg",
+            "-a",
+            "--page-width", "857",
+            "--page-height", "1143",
+            "--scale", "70",
+            "--header", "none",
+            "--footer", "none",
+            "-o", "score_abc_raw",
+            "/cache/score_abc_in.abc",
+        }
+        assert.are.same(expected, Verovio.buildArgv(spec_with{}))
+    end)
+end)
+
 describe("Verovio child working directory", function()
     it("chdirs into a dotted cache dir before executing with a relative -o base", function()
         -- /mnt/onboard/.adds/koreader/score_cache: Verovio 6.4.1 truncates an
