@@ -138,6 +138,31 @@ describe("Verovio binary and resource detection", function()
         assert.are.equal("/p/bin/verovio-arm", Verovio.findBinary("/p", exists_in{ "/p/bin/verovio-arm" }, "x86"))
     end)
 
+    it("prefers the static musl build only when asked", function()
+        local exists = exists_in{ "/p/bin/verovio-arm-static", "/p/bin/verovio-arm" }
+        -- Default: the smaller glibc build, even when both are installed.
+        assert.are.equal("/p/bin/verovio-arm", Verovio.findBinary("/p", exists, "arm"))
+        assert.are.equal("/p/bin/verovio-arm-static",
+            Verovio.findBinary("/p", exists, "arm", nil, true))
+        -- No static build on disk: fall back to the glibc one.
+        assert.are.equal("/p/bin/verovio-arm",
+            Verovio.findBinary("/p", exists_in{ "/p/bin/verovio-arm" }, "arm", nil, true))
+        -- The static variant is ARM only: never tried on another host.
+        assert.are.equal("/p/bin/verovio",
+            Verovio.findBinary("/p", exists_in{ "/p/bin/verovio", "/p/bin/verovio-arm-static" },
+                "x86", nil, true))
+    end)
+
+    it("does not leak the static preference into the default order", function()
+        assert.are.same({ "verovio-arm", "verovio" }, Verovio.binaryCandidates("arm"))
+        assert.are.same({ "verovio-arm-static", "verovio-arm", "verovio" },
+            Verovio.binaryCandidates("arm", true))
+        assert.are.same({ "verovio", "verovio-arm" }, Verovio.binaryCandidates("x86", true))
+        -- A returned table can be mutated without touching the module list.
+        Verovio.binaryCandidates("arm", true)[1] = "corrupted"
+        assert.are.same({ "verovio-arm", "verovio" }, Verovio.binaryCandidates("arm"))
+    end)
+
     it("reports a missing binary", function()
         assert.is_nil(Verovio.findBinary("/p", exists_in{}))
         assert.is_nil(Verovio.findBinary(nil, exists_in{}))

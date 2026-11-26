@@ -48,6 +48,73 @@ symboles GLIBC ≤ 2.4).
 Variables reconnues : `ARCH`, `CC`, `CXX`, `SYSROOT`, `JOBS`, `OUT`,
 `BUILD_DIR`, `VENDOR`, `STRIP_BIN`.
 
+## Variante musl statique (Nix)
+
+`tools/build-verovio-nix.sh` rejoue une recette validée sous Nix, sans
+koxtoolchain : build hôte x86_64 et build ARMv7 hard-float **statique musl**.
+Il est autonome (aucun fichier sous `/tmp`) et n'écrit que dans `build-nix/`
+(gitignoré) et `bin/` (gitignoré). `vendor/verovio` n'est que lu : les sources
+sont copiées dans `build-nix/verovio-src` avant le build.
+
+```sh
+nix-shell -p cmake ninja --run ./tools/build-verovio-nix.sh arm
+./tools/build-verovio-nix.sh --dry-run arm   # évalue le .drv, ne compile pas
+```
+
+Sorties par défaut, qui n'écrasent **jamais** `bin/verovio` ni
+`bin/verovio-arm` :
+
+* `bin/verovio-nix-host` — hôte x86_64, pour contrôler la recette ;
+* `bin/verovio-arm-static` — ARMv7 HF musl, entièrement statique.
+
+`OUT=/chemin/absolu` remplace le chemin de sortie (`host` ou `arm` seulement).
+Le script échoue explicitement si `nix`, `cmake` ou `ninja` manquent. Il est
+idempotent : les sources sont recopiées hors du gitlink, l'expression Nix est
+générée sans chemin absolu et `builtins.path` filtre `.git`/`build-*`, donc le
+hash de dérivation reste stable d'une exécution à l'autre (vérifié par deux
+`--dry-run`) et `nix build` réutilise le store au lieu de recompiler.
+
+### Les deux variantes ARM
+
+| Binaire | Taille | Liaison | Quand le choisir |
+|---|---|---|---|
+| `bin/verovio-arm` (défaut) | 2,5 Mo | glibc dynamique (`libc.so.6`, `libm.so.6`), GLIBC ≤ 2.4 | toujours, sauf raison contraire |
+| `bin/verovio-arm-static` | 8,0 Mo (10 149 400 o non strippé) | 0 `NEEDED`, 0 `GLIBC_` | firmware Kobo au glibc < 2.15, ou doute sur l'image système |
+
+Le binaire glibc est plus petit et c'est celui qui est testé par défaut. Le
+statique ne dépend d'aucune bibliothèque : il est le choix sûr si le firmware
+n'a pas le glibc attendu (critère : glibc < 2.15) ou si l'image système est
+incertaine. Il est environ trois fois plus gros sur la carte SD.
+
+La variante statique n'est **pas** sélectionnée automatiquement. Pour la
+préférer, ajouter dans `<data>/score_cache/settings.lua` :
+
+```lua
+use_static_verovio = true,
+```
+
+Absent ou `false` (défaut) : `bin/verovio-arm` reste utilisé. La détection est
+faite une fois par session, un redémarrage de KOReader est donc nécessaire.
+Le fichier doit s'appeler exactement `bin/verovio-arm-static`.
+
+### Pièges contournés par le script
+
+* nixpkgs épinglé (`/nix/store/s9ai2k29…-source`) : `github:NixOS/nixpkgs`
+échoue hors ligne.
+* `pkgs.pkgsCross.armv7l-hf-multiplatform.pkgsStatic` : son cmake 4.1.6 casse
+au bootstrap (`Unknown argument --disable-shared`) → cmake/ninja **natifs** en
+`nativeBuildInputs`.
+* Le hook cmake de nixpkgs n'injecte pas `CMAKE_SYSTEM_NAME`/processeur →
+toolchain CMake explicite (`CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY`,
+`-static`).
+* `editortoolkit_cmn.cpp:730` (`return NULL` dans une fonction `bool`) est
+rejeté par gcc musl-static → `-fpermissive` (sans effet sur la sortie).
+* Vérification finale : le script lance `readelf` sur le binaire ARM et échoue
+si un `NEEDED` ou un symbole `GLIBC_` apparaît.
+
+Les binaires ne sont **pas versionnés** (`bin/` est gitignoré) : chaque
+utilisateur construit ceux dont il a besoin.
+
 ## Déploiement Kobo autonome
 
 `tools/install-kobo.sh [DEST]` assemble un répertoire prêt à copier sur

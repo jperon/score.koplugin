@@ -15,4 +15,5 @@
 # Verovio build artefacts (never committed)
 build-host/
 build-arm/
+build-nix/
 bin/

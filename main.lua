@@ -242,11 +242,24 @@ function Score:chooseFile()
     })
 end
 
+--- Whether the optional static musl ARM build should be preferred.
+-- Stored in `<cache>/settings.lua` as `use_static_verovio` (default: false,
+-- i.e. the smaller glibc `bin/verovio-arm` is used). Read once per session
+-- with the rest of `verovioSetup`, so a change needs a restart.
+-- @treturn boolean
+function Score:preferStaticBinary()
+    local cache_dir = self:getCacheDir()
+    if not cache_dir then return false end
+    local settings = LuaSettings:open(cache_dir .. "/" .. SETTINGS_FILE)
+    return settings:readSetting("use_static_verovio") == true
+end
+
 --- Verovio binary and resources, detected (and probed) once per session.
 -- @treturn table|nil `{ binary = ..., resources = ... }`
 function Score:verovioSetup()
     if self._verovio_setup == nil then
-        self._verovio_setup = Verovio.setup(self.path, entryExists, ffi.arch, binaryRuns) or false
+        self._verovio_setup = Verovio.setup(self.path, entryExists, ffi.arch, binaryRuns,
+            self:preferStaticBinary()) or false
     end
     return self._verovio_setup or nil
 end

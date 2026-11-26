@@ -22,6 +22,10 @@ local Verovio = {}
 -- development, so a developer can drop one in without touching the code.
 Verovio.BINARY_NAMES = { "verovio-arm", "verovio" }
 
+-- Optional fully static musl build (tools/build-verovio-nix.sh). Only tried
+-- when the user explicitly prefers it: the default glibc build is smaller.
+Verovio.STATIC_BINARY_NAME = "verovio-arm-static"
+
 -- Candidate resource directories, relative to the plugin directory. The
 -- full Verovio `data/` tree is ~12 MB; a trimmed copy (Bravura + Leipzig +
 -- `text/` + `tuning-glyphnames.json`, ~6.5 MB) can be installed instead.
@@ -83,11 +87,12 @@ end
 -- @string[opt] arch `ffi.arch` of the running LuaJIT
 -- @tparam[opt] function probe predicate telling whether a binary really runs
 --   (used to reject a binary built for another architecture)
+-- @bool[opt] prefer_static try `verovio-arm-static` first (default: false)
 -- @treturn string|nil full path of the binary
-function Verovio.findBinary(plugin_dir, exists, arch, probe)
+function Verovio.findBinary(plugin_dir, exists, arch, probe, prefer_static)
     if not plugin_dir then return nil end
     exists = exists or exists_lfs
-    for _, name in ipairs(Verovio.binaryCandidates(arch)) do
+    for _, name in ipairs(Verovio.binaryCandidates(arch, prefer_static)) do
         local path = plugin_dir .. "/bin/" .. name
         if exists(path) and (probe == nil or probe(path)) then
             return path
@@ -97,12 +102,22 @@ function Verovio.findBinary(plugin_dir, exists, arch, probe)
 end
 
 --- Binary names to try, in order, for a given architecture.
+-- The static build is inserted first only on request, and only on ARM: it
+-- is an ARM binary, so on a development machine the host build stays first.
 -- @string[opt] arch `ffi.arch`
--- @treturn table list of file names
-function Verovio.binaryCandidates(arch)
-    if arch == nil then return Verovio.BINARY_NAMES end
-    if arch == "arm" then return { "verovio-arm", "verovio" } end
-    return { "verovio", "verovio-arm" }
+-- @bool[opt] prefer_static try the musl static build first
+-- @treturn table list of file names (a fresh table, safe to mutate)
+function Verovio.binaryCandidates(arch, prefer_static)
+    local names
+    if arch == nil or arch == "arm" then
+        names = { "verovio-arm", "verovio" }
+    else
+        names = { "verovio", "verovio-arm" }
+    end
+    if prefer_static and (arch == nil or arch == "arm") then
+        table.insert(names, 1, Verovio.STATIC_BINARY_NAME)
+    end
+    return names
 end
 
 --- Looks for the Verovio resource directory (`data/`) inside the plugin.
@@ -120,9 +135,10 @@ function Verovio.findResources(plugin_dir, exists)
 end
 
 --- Full setup: both a runnable binary and its resources are needed.
+-- @bool[opt] prefer_static try `verovio-arm-static` first (default: false)
 -- @treturn table|nil `{ binary = ..., resources = ... }`
-function Verovio.setup(plugin_dir, exists, arch, probe)
-    local binary = Verovio.findBinary(plugin_dir, exists, arch, probe)
+function Verovio.setup(plugin_dir, exists, arch, probe, prefer_static)
+    local binary = Verovio.findBinary(plugin_dir, exists, arch, probe, prefer_static)
     if not binary then return nil end
     local resources = Verovio.findResources(plugin_dir, exists)
     if not resources then return nil end
