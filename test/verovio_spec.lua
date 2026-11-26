@@ -618,6 +618,64 @@ describe("Verovio render lock", function()
         -- A missing lock is already released.
         assert.is_true(Verovio.releaseLock("/cache/render.lock", lock_deps{}))
     end)
+
+    it("ignores a missing lock path instead of raising in io.open", function()
+        -- A caller that failed to acquire the lock used to pass nil here,
+        -- which made the default read_file crash on io.open(nil).
+        local ok, released = pcall(Verovio.releaseLock, nil, { pid = 4242 })
+        assert.is_true(ok)
+        assert.is_false(released)
+        ok, released = pcall(Verovio.releaseLock, 42, { pid = 4242 })
+        assert.is_true(ok)
+        assert.is_false(released)
+    end)
+end)
+
+describe("Verovio default sleep", function()
+    local saved_logger = package.loaded.logger
+    local saved_uimanager = package.loaded["ui/uimanager"]
+    local saved_infomessage = package.loaded["ui/widget/infomessage"]
+
+    after_each(function()
+        package.loaded.logger = saved_logger
+        package.loaded["ui/uimanager"] = saved_uimanager
+        package.loaded["ui/widget/infomessage"] = saved_infomessage
+    end)
+
+    it("reports an error raised after the render coroutine yields", function()
+        local scheduled, logged, shown
+        package.loaded.logger = { err = function(...) logged = { ... } end }
+        package.loaded["ui/widget/infomessage"] = function(args) return args end
+        package.loaded["ui/uimanager"] = {
+            scheduleIn = function(_, _, callback) scheduled = callback end,
+            show = function(_, widget) shown = widget end,
+        }
+
+        local polls = 0
+        local deps = fake_deps{ names = {} }
+        deps.sleep = nil -- exercise the KOReader default, which yields
+        deps.isDone = function()
+            polls = polls + 1
+            if polls > 1 then error("late render failure") end
+            return false
+        end
+
+        local co = coroutine.create(function()
+            Verovio.render(spec_with{ deps = deps })
+        end)
+        assert.is_true(select(1, coroutine.resume(co)))
+        assert.is_function(scheduled)
+        -- The UI callback resumes the coroutine, where render now fails.
+        scheduled()
+
+        assert.is_table(logged)
+        assert.are.equal("Score:", logged[1])
+        assert.is_truthy(tostring(logged[2]):find("late render failure", 1, true))
+        assert.is_table(shown)
+        -- Lua prefixes error() messages with their source location.
+        assert.is_truthy(tostring(shown.text):find("Cannot render score:\n", 1, true))
+        assert.is_truthy(tostring(shown.text):find("late render failure", 1, true))
+    end)
 end)
 
 describe("Verovio cache reuse", function()
