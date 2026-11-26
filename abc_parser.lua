@@ -4,7 +4,7 @@ Minimal ABC notation parser.
 Supported subset:
   headers X:, T:, M:, L:, K: (K: is mandatory, marks the end of headers)
   notes A-G / a-g, octave marks ' and ,
-  accidentals ^ _ = (before a note)
+  accidentals ^ _ = (before a note), remembered until the next barline
   durations: /, //, /2, 2, 3, 3/2, dots
   rests z, x and whole-measure rests Z
   barlines |, ||, |], |:, :|
@@ -16,10 +16,36 @@ The parser has no KOReader dependency, so it can be tested outside the reader.
 
 local Parser = {}
 
+Parser.MAX_FILE_SIZE = 512 * 1024 -- bytes
+Parser.MAX_NOTES_PER_MEASURE = 64
+
 local LETTER_DEGREE = {
     C = 0, D = 1, E = 2, F = 3, G = 4, A = 5, B = 6,
 }
 local E4_STEP = 4 * 7 + 2 -- diatonic index of E4, bottom line of a treble staff
+
+-- Rejects NUL bytes and invalid UTF-8 sequences. ABC files are text;
+-- anything else is reported instead of being silently mis-parsed.
+local function is_valid_utf8(s)
+    local i, len = 1, #s
+    while i <= len do
+        local c = s:byte(i)
+        if c == 0 then return false end
+        local extra
+        if c < 0x80 then extra = 0
+        elseif c >= 0xC2 and c <= 0xDF then extra = 1
+        elseif c >= 0xE0 and c <= 0xEF then extra = 2
+        elseif c >= 0xF0 and c <= 0xF4 then extra = 3
+        else return false end
+        i = i + 1
+        for _ = 1, extra do
+            local cc = s:byte(i)
+            if not cc or cc < 0x80 or cc > 0xBF then return false end
+            i = i + 1
+        end
+    end
+    return true
+end
 
 local function trim(s)
     return (s:gsub("^%s+", ""):gsub("%s+$", ""))
@@ -107,7 +133,7 @@ local function read_length(s, i)
     return num / den, i
 end
 
-local function make_note(s, i, unit_length, meter_length, accidental, next_multiplier)
+local function make_note(s, i, unit_length, next_multiplier)
     local letter = s:sub(i, i)
     i = i + 1
     local octave = letter:match("%u") and 4 or 5
@@ -141,7 +167,6 @@ local function make_note(s, i, unit_length, meter_length, accidental, next_multi
         letter = letter,
         octave = octave,
         step = octave * 7 + value - E4_STEP,
-        accidental = accidental,
         duration = duration,
         dots = dots,
         rest = false,
@@ -184,6 +209,9 @@ function Parser.parse(text)
         return nil, "Not an ABC text"
     end
     text = text:gsub("^\239\187\191", "")
+    if not is_valid_utf8(text) then
+        return nil, "Binary or non-UTF8 content"
+    end
     text = text:gsub("\r\n", "\n"):gsub("\r", "\n")
 
     local headers = {}
@@ -227,12 +255,25 @@ function Parser.parse(text)
     local pending_accidental = nil
     local next_multiplier = 1
     local last_note = nil
+    local accidentals = {}
+    local truncated_notes = 0
 
     local function close_measure()
         if #current > 0 then
             measures[#measures + 1] = { notes = current }
             current = {}
         end
+        -- ABC accidentals last until the end of the measure.
+        accidentals = {}
+    end
+
+    local function add_note(note)
+        if #current < Parser.MAX_NOTES_PER_MEASURE then
+            current[#current + 1] = note
+        else
+            truncated_notes = truncated_notes + 1
+        end
+        last_note = note
     end
 
     local i = 1
@@ -246,10 +287,16 @@ function Parser.parse(text)
             i = nl and nl + 1 or len + 1
         elseif c == "|" then
             i = i + 1
-            while i <= len and body:sub(i, i):match("[%|%]%[]") do
-                i = i + 1
+            -- Consume the rest of a barline token (||, |], |:, ::) but stop
+            -- at '[': an inline field such as |[K:G] must not be swallowed.
+            while i <= len do
+                local nc = body:sub(i, i)
+                if nc == "|" or nc == "]" or nc == ":" then
+                    i = i + 1
+                else
+                    break
+                end
             end
-            if body:sub(i, i) == ":" then i = i + 1 end
             close_measure()
             last_note = nil
         elseif c == ":" and body:sub(i + 1, i + 1) == "|" then
@@ -309,18 +356,21 @@ function Parser.parse(text)
             end
         elseif c:match("[A-Ga-g]") then
             local note
-            note, i = make_note(body, i, unit_length, meter_length, pending_accidental, next_multiplier)
+            note, i = make_note(body, i, unit_length, next_multiplier)
+            local key = note.letter:upper() .. ":" .. note.octave
+            if pending_accidental then
+                accidentals[key] = pending_accidental
+            end
+            note.accidental = accidentals[key]
             pending_accidental = nil
             next_multiplier = 1
-            current[#current + 1] = note
-            last_note = note
+            add_note(note)
         elseif c == "z" or c == "x" or c == "Z" then
             local rest
             rest, i = make_rest(body, i, unit_length, meter_length, next_multiplier, c == "Z")
             pending_accidental = nil
             next_multiplier = 1
-            current[#current + 1] = rest
-            last_note = rest
+            add_note(rest)
         elseif c == ">" or c == "<" then
             local marker = c
             local count = 0
@@ -367,6 +417,7 @@ function Parser.parse(text)
         unit_length = unit_length,
         measures = measures,
         note_count = note_count,
+        truncated_notes = truncated_notes,
     }
 end
 
@@ -377,6 +428,12 @@ function Parser.parse_file(path)
     local file, err = io.open(path, "rb")
     if not file then
         return nil, "Cannot open file: " .. tostring(err)
+    end
+    local size = file:seek("end")
+    file:seek("set", 0)
+    if size and size > Parser.MAX_FILE_SIZE then
+        file:close()
+        return nil, string.format("File too large (max %d KB)", math.floor(Parser.MAX_FILE_SIZE / 1024))
     end
     local text = file:read("*a")
     file:close()

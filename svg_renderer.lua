@@ -9,6 +9,9 @@ the nanosvg/lunasvg renderer used by KOReader's renderimage.lua.
 
 local Renderer = {}
 
+-- Hard page bound: protects low-RAM devices from unbounded generation.
+Renderer.MAX_PAGES = 50
+
 local BLACK = "#000000"
 local WHITE = "#ffffff"
 
@@ -265,28 +268,20 @@ local function render_page(system_list, score, opts, page_number)
     return table.concat(out)
 end
 
---- Renders a parsed score to one or more SVG strings.
--- @tparam table score result of parser.parse()
--- @tparam[opt] table opts {width, height, margin, line_space, system_pitch, max_measure_weight}
--- @treturn table list of SVG strings (one per page)
-function Renderer.render(score, opts)
-    opts = opts or {}
-    if not score or not score.measures or #score.measures == 0 then
-        return {}
-    end
-    local max_weight = opts.max_measure_weight or 16
-    local systems = layout_systems(score, max_weight)
+local function systems_per_page(opts)
     local height = opts.height or 800
     local margin = opts.margin or 24
     local system_pitch = opts.system_pitch or 120
-    local systems_per_page = opts.systems_per_page
+    return opts.systems_per_page
         or math.max(1, math.floor((height - 2 * margin) / system_pitch))
+end
 
+local function paginate(systems, per_page)
     local pages = {}
     local page = {}
     for _, system in ipairs(systems) do
         page[#page + 1] = system
-        if #page == systems_per_page then
+        if #page == per_page then
             pages[#pages + 1] = page
             page = {}
         end
@@ -294,36 +289,94 @@ function Renderer.render(score, opts)
     if #page > 0 then
         pages[#pages + 1] = page
     end
+    return pages
+end
 
+--- Renders a parsed score to one or more SVG strings.
+-- @tparam table score result of parser.parse()
+-- @tparam[opt] table opts {width, height, margin, line_space, system_pitch, max_measure_weight}
+-- @treturn table list of SVG strings (one per page); the table also carries
+--   a `truncated_pages` field when the page bound was reached
+function Renderer.render(score, opts)
+    opts = opts or {}
     local result = {}
-    for index, page_systems in ipairs(pages) do
-        result[index] = render_page(page_systems, score, opts, index)
+    if not score or not score.measures or #score.measures == 0 then
+        result.truncated_pages = 0
+        return result
     end
+    local max_weight = opts.max_measure_weight or 16
+    local systems = layout_systems(score, max_weight)
+    local pages = paginate(systems, systems_per_page(opts))
+
+    local truncated = 0
+    for index, page_systems in ipairs(pages) do
+        if index <= Renderer.MAX_PAGES then
+            result[#result + 1] = render_page(page_systems, score, opts, index)
+        else
+            truncated = truncated + 1
+        end
+    end
+    result.truncated_pages = truncated
     return result
 end
 
---- Writes rendered pages to SVG files.
+--- Writes rendered pages to SVG files, one page at a time.
+-- Each page is rendered, written and released before the next one is
+-- generated, so the full set of SVGs is never kept in memory.
 -- @tparam table score parsed score
 -- @string dir destination directory
 -- @string basename file base name
--- @tparam[opt] table opts renderer options
+-- @tparam[opt] table opts renderer options; opts.before_write is called
+--   before the first byte of every page is written
 -- @treturn table|nil list of written paths, or nil and error message
 function Renderer.write_files(score, dir, basename, opts)
-    local pages = Renderer.render(score, opts)
-    if #pages == 0 then
+    opts = opts or {}
+    if not score or not score.measures or #score.measures == 0 then
         return nil, "Nothing to render"
     end
+    local max_weight = opts.max_measure_weight or 16
+    local systems = layout_systems(score, max_weight)
+    local per_page = systems_per_page(opts)
     local paths = {}
-    for index, svg in ipairs(pages) do
-        local path = string.format("%s/%s_p%d.svg", dir, basename, index)
+    local page = {}
+    local truncated = 0
+
+    local function flush()
+        if #page == 0 then return true end
+        if #paths >= Renderer.MAX_PAGES then
+            truncated = truncated + 1
+            page = {}
+            return true
+        end
+        if opts.before_write then
+            opts.before_write()
+        end
+        local path = string.format("%s/%s_p%d.svg", dir, basename, #paths + 1)
         local file, err = io.open(path, "wb")
         if not file then
             return nil, "Cannot write SVG: " .. tostring(err)
         end
-        file:write(svg)
+        file:write(render_page(page, score, opts, #paths + 1))
         file:close()
         paths[#paths + 1] = path
+        page = {}
+        return true
     end
+
+    for _, system in ipairs(systems) do
+        page[#page + 1] = system
+        if #page == per_page then
+            local ok, err = flush()
+            if not ok then return nil, err end
+        end
+    end
+    local ok, err = flush()
+    if not ok then return nil, err end
+
+    if #paths == 0 then
+        return nil, "Nothing to render"
+    end
+    paths.truncated_pages = truncated
     return paths
 end
 
