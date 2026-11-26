@@ -56,8 +56,30 @@ Verovio.MAX_PAGES = 50
 -- roughly two orders of magnitude slower than a development machine.
 Verovio.DEFAULT_TIMEOUT = 60
 
--- Refuse absurd inputs before handing them to Verovio (low-RAM device).
-Verovio.MAX_INPUT_SIZE = 8 * 1024 * 1024
+-- Hard input cap, in bytes. Measured on the development machine: peak RSS
+-- grows by roughly 0.1 MB per input KB (40 KB MusicXML -> 17 MB, 400 KB ->
+-- 54 MB, 1.7 MB -> 190 MB). 256 KB keeps the worst case near 40 MB RSS, at
+-- one third of the memory cap below. Minuit.xml (1.7 MB, 88 pages) is far
+-- above it and is refused before Verovio is started.
+Verovio.MAX_INPUT_SIZE = 256 * 1024
+
+-- Address-space cap, in kilobytes, applied to the child process with
+-- setrlimit(RLIMIT_AS) *before* exec: Verovio can then only die on itself
+-- (ENOMEM/SIGSEGV), never through an OOM-kill that would also take KOReader
+-- down. A Kobo Mini has 249 MB without swap. Measured worst case for an
+-- input at MAX_INPUT_SIZE is ~40 MB RSS (57 MB address space for a 400 KB
+-- file), so 96 MB leaves a wide margin for the ARM build while reserving
+-- ~150 MB for KOReader and the rest of the system.
+Verovio.MEMORY_LIMIT_KB = 96 * 1024
+
+-- A lock older than this, or whose PID is dead, is considered stale and is
+-- replaced. Longer than any legitimate render (MAX_PAGES at DEFAULT_TIMEOUT).
+Verovio.LOCK_STALE_SECONDS = 600
+Verovio.LOCK_FILE = "render.lock"
+
+-- Free space required in the cache directory and in /tmp before starting.
+-- 50 pages of about 65 KB plus the input copy stay well below this.
+Verovio.MIN_FREE_BYTES = 4 * 1024 * 1024
 
 local function exists_lfs(path)
     return require("libs/libkoreader-lfs").attributes(path, "mode") ~= nil
@@ -143,6 +165,150 @@ function Verovio.setup(plugin_dir, exists, arch, probe, prefer_static)
     local resources = Verovio.findResources(plugin_dir, exists)
     if not resources then return nil end
     return { binary = binary, resources = resources }
+end
+
+--- Refuses an input the plugin cannot hold in memory.
+-- @int size input size in bytes
+-- @treturn boolean|nil true when accepted, nil on refusal
+-- @treturn string|nil error kind ("stat" or "too_large")
+-- @treturn int|nil offending size
+function Verovio.checkInputSize(size)
+    if type(size) ~= "number" then return nil, "stat" end
+    if size > Verovio.MAX_INPUT_SIZE then return nil, "too_large", size end
+    return true
+end
+
+--- Whether `free_bytes` is enough to start a render.
+-- @int|nil free_bytes free space in bytes (nil: cannot know, accept)
+-- @treturn boolean
+function Verovio.checkFreeSpace(free_bytes)
+    if type(free_bytes) ~= "number" then return true end
+    return free_bytes >= Verovio.MIN_FREE_BYTES
+end
+
+--- Caps the address space of the current process with setrlimit(RLIMIT_AS).
+-- Called in the child, before exec, so a runaway Verovio is killed by the
+-- kernel on its own memory allocation instead of triggering the OOM killer.
+-- @int[opt] limit_kb address-space cap, default MEMORY_LIMIT_KB
+-- @treturn boolean true on success
+-- @treturn string|nil error kind ("ffi", "setrlimit")
+function Verovio.applyMemoryLimit(limit_kb)
+    local ok, ffi = pcall(require, "ffi")
+    if not ok then return false, "ffi" end
+    pcall(ffi.cdef, [[
+        struct rlimit { unsigned long rlim_cur; unsigned long rlim_max; };
+        int setrlimit(int resource, const struct rlimit *rlim);
+    ]])
+    local limit = (limit_kb or Verovio.MEMORY_LIMIT_KB) * 1024
+    local rlim = ffi.new("struct rlimit")
+    rlim.rlim_cur = limit
+    rlim.rlim_max = limit
+    -- RLIMIT_AS is 9 on Linux, including 32-bit ARM.
+    if ffi.C.setrlimit(9, rlim) ~= 0 then return false, "setrlimit" end
+    return true
+end
+
+local function read_file(path)
+    local file = io.open(path, "r")
+    if not file then return nil end
+    local data = file:read("*a")
+    file:close()
+    return data
+end
+
+local function write_file(path, data)
+    local file, err = io.open(path, "w")
+    if not file then return nil, err end
+    file:write(data)
+    file:close()
+    return true
+end
+
+local function remove_file(path)
+    return os.remove(path) and true or false
+end
+
+--- Whether a process with this PID is still alive (signal 0 probe).
+function Verovio.pidAlive(pid)
+    if type(pid) ~= "number" or pid <= 0 then return false end
+    local ok, ffi = pcall(require, "ffi")
+    if ok then
+        pcall(ffi.cdef, "int kill(int pid, int sig);")
+        return ffi.C.kill(pid, 0) == 0
+    end
+    local has_lfs, lfs = pcall(require, "libs/libkoreader-lfs")
+    return has_lfs and lfs.attributes("/proc/" .. pid) ~= nil
+end
+
+--- Takes the single-render lock inside the cache directory.
+-- The file holds `<pid> <timestamp>`. An existing lock is honoured only when
+-- its PID is alive and it is younger than `stale_seconds`; otherwise it is
+-- considered left over by a crash and replaced.
+-- @string dir cache directory
+-- @tparam[opt] table opts { now, pid, stale_seconds, readFile, writeFile,
+--   removeFile, pidAlive }
+-- @treturn boolean|nil true when acquired
+-- @treturn string|nil "busy" or "write"
+-- @treturn table|string|nil lock details (busy) or the error (write)
+function Verovio.acquireLock(dir, opts)
+    opts = opts or {}
+    local now = opts.now or os.time()
+    local pid = opts.pid or 0
+    local stale = opts.stale_seconds or Verovio.LOCK_STALE_SECONDS
+    local read_fn = opts.readFile or read_file
+    local write_fn = opts.writeFile or write_file
+    local remove_fn = opts.removeFile or remove_file
+    local alive_fn = opts.pidAlive or Verovio.pidAlive
+    local path = dir .. "/" .. Verovio.LOCK_FILE
+
+    local content = read_fn(path)
+    if content then
+        local old_pid, old_ts = content:match("^%s*(%d+)%s+(%d+)")
+        old_pid = tonumber(old_pid)
+        old_ts = tonumber(old_ts)
+        local age = old_ts and (now - old_ts) or math.huge
+        local alive = old_pid ~= nil and alive_fn(old_pid)
+        if old_ts and age <= stale and alive then
+            return nil, "busy", { pid = old_pid, since = old_ts }
+        end
+        remove_fn(path)
+    end
+
+    local ok, err = write_fn(path, string.format("%d %d\n", pid, now))
+    if not ok then return nil, "write", err end
+    return true, path
+end
+
+--- Releases a lock, but only when it is still owned by `opts.pid`.
+-- @string path lock file path
+-- @tparam[opt] table opts { pid, readFile, removeFile }
+-- @treturn boolean
+function Verovio.releaseLock(path, opts)
+    opts = opts or {}
+    local read_fn = opts.readFile or read_file
+    local remove_fn = opts.removeFile or remove_file
+    local content = read_fn(path)
+    if not content then return true end
+    local owner = tonumber(content:match("^%s*(%d+)"))
+    if owner and opts.pid and owner ~= opts.pid then return false end
+    return remove_fn(path)
+end
+
+--- Pages of an earlier successful run, when its completion marker is present.
+-- @tparam table names cache directory listing
+-- @string page_prefix prefix of the final pages
+-- @string marker_name marker written after a complete render
+-- @treturn table|nil sorted page paths, or nil when the cache is incomplete
+function Verovio.cacheHit(names, page_prefix, marker_name)
+    if type(names) ~= "table" then return nil end
+    local marked = false
+    for _, name in ipairs(names) do
+        if name == marker_name then marked = true break end
+    end
+    if not marked then return nil end
+    local pages = Verovio.pagePaths(names, page_prefix)
+    if #pages == 0 then return nil end
+    return pages
 end
 
 --- Converts a screen size in pixels to Verovio page units.
@@ -284,6 +450,7 @@ local function resolve_deps(deps)
     deps.remove = deps.remove or function(path) return os.remove(path) end
     deps.rename = deps.rename or function(from, to) return os.rename(from, to) end
     deps.now = deps.now or os.time
+    deps.applyMemoryLimit = deps.applyMemoryLimit or Verovio.applyMemoryLimit
     if not deps.sleep then
         deps.sleep = function(seconds)
             -- Runs inside a coroutine: give the UI a chance to react and to
@@ -322,17 +489,42 @@ function Verovio.render(spec)
     for _, name in ipairs(Verovio.pagePaths(listing, spec.page_prefix)) do
         deps.remove(spec.dir .. "/" .. name)
     end
+    if spec.marker then deps.remove(spec.dir .. "/" .. spec.marker) end
     if spec.before_write then spec.before_write() end
 
     local argv = Verovio.buildArgv(spec)
     local pid, read_fd = deps.spawn(function(_, write_fd)
         -- The parent's runInSubProcess always exits with 0, so the real exit
         -- status of the child we fork here is sent back through the pipe.
+        -- The address-space cap is set here, in the child, before exec: a
+        -- Verovio that tries to grow past it dies on its own allocation
+        -- instead of taking KOReader down with an OOM-kill.
+        local limited = deps.applyMemoryLimit(spec.memory_limit or Verovio.MEMORY_LIMIT_KB)
+        if not limited then
+            deps.writeToFD(write_fd, "-1")
+            return
+        end
         local status = deps.execute(argv)
         deps.writeToFD(write_fd, tostring(status))
     end)
     if not pid then
         return nil, "spawn"
+    end
+
+    -- The read end must be closed and the child reaped on every path. A leaked
+    -- read_fd is what kept KOReader polling a pipe whose writer was gone and
+    -- printed thousands of "Broken pipe" errors.
+    local function close_pipe()
+        if read_fd then
+            deps.closeFD(read_fd)
+            read_fd = nil
+        end
+    end
+    local function reap()
+        local deadline = deps.now() + 5
+        while not deps.isDone(pid) and deps.now() < deadline do
+            deps.sleep(0.05)
+        end
     end
 
     local timeout = spec.timeout or Verovio.DEFAULT_TIMEOUT
@@ -350,19 +542,13 @@ function Verovio.render(spec)
             budget_exceeded = true
             excess_seen = produced_now - Verovio.MAX_PAGES
             deps.terminate(pid)
-            local deadline = deps.now() + 5
-            while not deps.isDone(pid) and deps.now() < deadline do
-                deps.sleep(0.05)
-            end
+            reap()
             break
         end
         if deps.now() - started > timeout then
             timed_out = true
             deps.terminate(pid)
-            local deadline = deps.now() + 5
-            while not deps.isDone(pid) and deps.now() < deadline do
-                deps.sleep(0.05)
-            end
+            reap()
             break
         end
         deps.sleep(0.1)
@@ -374,17 +560,26 @@ function Verovio.render(spec)
         for _, name in ipairs(Verovio.outputPaths(deps.listdir(spec.dir), spec.prefix)) do
             deps.remove(spec.dir .. "/" .. name)
         end
-        deps.closeFD(read_fd)
+        close_pipe()
+        reap()
         return nil, "timeout"
     end
     local exit_code
+    local raw_status
     if budget_exceeded then
         -- The child was killed while writing: reading the pipe could block on
         -- a process that outlived the kill. The produced pages are still
         -- collected, the excess is dropped below.
-        deps.closeFD(read_fd)
+        close_pipe()
+        reap()
     else
-        exit_code = Verovio.decodeExitStatus(deps.readAll(read_fd))
+        -- readAllFromFD() closes the descriptor itself.
+        raw_status = deps.readAll(read_fd)
+        read_fd = nil
+        exit_code = Verovio.decodeExitStatus(raw_status)
+        if raw_status and raw_status:match("^%s*%-1%s*$") then
+            return nil, "limit"
+        end
     end
 
     -- Verovio wrote `prefix.svg` or `prefix_NNN.svg`: rename them to the

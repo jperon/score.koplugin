@@ -129,13 +129,31 @@ pied de page.
 - **Binaire absent** et fichier ABC : rendu Lua, avec un avertissement
   silencieux mais visible au-dessus du visualiseur indiquant que Verovio n'est
   pas installé.
-- **Fichier trop gros** : refus au-delà de 8 Mo (`Verovio.MAX_INPUT_SIZE`) pour
-  préserver la RAM d'un appareil à 256 Mo.
+- **Fichier trop gros** : refus avant tout lancement au-delà de 256 Ko
+  (`Verovio.MAX_INPUT_SIZE`) ; voir « Budget mémoire » ci-dessous pour la
+  mesure qui justifie ce plafond. `/tmp/Minuit.xml` (1,7 Mo) est refusé avec un
+  message donnant sa taille et la limite.
+- **Budget mémoire** : le binaire est lancé sous `setrlimit(RLIMIT_AS)` posé
+  par FFI dans l'enfant, avant `exec` (`Verovio.MEMORY_LIMIT_KB`, 96 Mo). Un
+  Verovio trop gourmand meurt donc sur sa propre allocation (SIGSEGV/ENOMEM,
+  code 134/139) au lieu de déclencher l'OOM-killer du noyau qui emportait
+  KOReader. Le plafond est posé sans shell, jamais par `ulimit`.
+- **Espace libre** : au moins 4 Mo (`Verovio.MIN_FREE_BYTES`) doivent être
+  disponibles dans `score_cache/` **et** dans `/tmp` avant le lancement.
+- **Un seul rendu à la fois** : un verrou `score_cache/render.lock` (PID +
+  horodatage) refuse un second rendu avec un message explicite. Un verrou dont
+  le PID est mort ou vieux de plus de 600 s est considéré comme périmé et
+  remplacé ; il est libéré sur tous les chemins (succès, erreur, délai,
+  SIGSEGV).
 - **Plafonds** : au plus 50 pages affichées par partition et au plus 64
   fichiers dans le cache (voir ci-dessous). Verovio n'offre pas d'option de
   nombre de pages : le pont surveille les fichiers produits à chaque attente
   (100 ms) et tue le processus dès que la 51e page apparaît, au lieu de le
   laisser écrire les 500 pages d'une partition longue.
+- **Pipe de statut** : le descripteur de lecture est fermé et l'enfant
+  `waitpid` sur tous les chemins (lecture normale, délai, dépassement de
+  pages, erreur). Un `read_fd` fui faisait tourner KOReader à vide et
+  produisait des milliers de `Broken pipe` dans le journal.
 - **Fichiers temporaires** : la copie du fichier d'entrée dans le cache et les
   SVG bruts de Verovio sont renommés/supprimés en fin de rendu ; en cas
   d'échec, de délai dépassé ou de SIGSEGV, les SVG bruts déjà écrits sont
@@ -146,6 +164,50 @@ pied de page.
   la main à l'UI (`UIManager:scheduleIn`), l'interface reste donc réactive ;
   un message « Rendering score with Verovio… » n'apparaît que si le rendu dure
   plus d'une seconde.
+
+### Budget mémoire : pourquoi le plugin échoue avant la liseuse
+
+Kobo Mini : **249 Mo de RAM, sans swap**. Deux incidents successifs ont montré
+qu'un rendu Verovio non borné tue l'appareil :
+
+- `/tmp/Minuit.xml` (MusicXML 4.0, 1,7 Mo) produit **88 pages** (5,6 Mo de
+  SVG) ; deux `verovio-arm` ont consommé **122 + 69 Mo** de RSS, `available`
+  est tombé à 0 et le noyau a envoyé SIGKILL, KOReader compris.
+- Sur la machine de développement, le même rendu complet (`-a`) plafonne à
+  **190 Mo de RSS** (17 s). Le budget ne tient donc pas sur 249 Mo.
+
+Mesures de RSS crête sur la machine de développement (binaire hôte) :
+
+| Entrée | Taille | Pages | RSS crête `-a` |
+|---|---:|---:|---:|
+| `ode_to_joy.abc` | 218 o | 2 | 13 Mo |
+| MusicXML, 2 mesures | 40 Ko | 2 | 17 Mo |
+| MusicXML, 10 mesures | 168 Ko | 10 | 33 Mo |
+| MusicXML, 20 mesures | 401 Ko | 20 | 54 Mo |
+| MusicXML, 40 mesures | 777 Ko | 40 | 93 Mo |
+| `Minuit.xml` | 1,7 Mo | 88 | 190 Mo |
+
+Le RSS croît d'environ 0,1 Mo par Ko d'entrée : **256 Ko** d'entrée plafonnent
+vers 40 Mo de RSS. C'est le plafond d'entrée retenu (nettement sous 512 Ko), et
+il rend `Minuit.xml` impossible à lancer.
+
+Le rendu page par page (`-p N`, alias de `--page N`) a été mesuré : il ne
+réduit **pas** la mémoire, car Verovio analyse et met en page tout le document
+avant de n'écrire qu'une page. RSS crête par page sur `Minuit.xml` : 190 Mo
+pour les pages 1, 2, 44, 87 et 88, soit exactement le niveau de `-a`. Il coûte
+en revanche 88 ré-analyses (4,5 à 17 s chacune, plus de dix minutes au total),
+contre 17 s pour `-a`. `-a` est donc conservé, et c'est le plafond
+`RLIMIT_AS` qui borne la consommation.
+
+Plafond retenu : **96 Mo** d'espace d'adressage. À 256 Ko d'entrée, le pire cas
+mesuré demande 57 Mo d'adressage (fichier de 401 Ko) ; 96 Mo laisse une marge
+confortable au binaire ARM tout en réservant ~150 Mo à KOReader et au système.
+Vérifié : le binaire hôte lancé sous `RLIMIT_AS` de 96 Mo sur `Minuit.xml`
+meurt de lui-même (code 134, aucune page), sans jamais atteindre l'OOM-killer.
+
+Un fichier inattendu plus gros ou plus gourmand ne peut donc plus tuer
+l'appareil : il est refusé avant lancement (taille, espace libre), ou Verovio
+est tué par sa propre limite mémoire.
 
 ## Cache et fichiers écrits
 
@@ -162,6 +224,11 @@ puis une seconde fois après le rendu. Seuls les fichiers réguliers de
 `score_cache/` sont concernés, et `settings.lua` n'est jamais supprimé. Les
 SVG produits par Verovio suivent exactement la même règle que ceux du moteur
 Lua, puisqu'ils sont renommés au même schéma avant d'être affichés.
+
+Un rendu réussi écrit un marqueur `score_<hash>_ok`. Ouvrir deux fois le même
+fichier (même taille, même date, même écran) sert les pages du cache sans
+relancer Verovio ; un jeu de pages sans marqueur (crash, renommage interrompu)
+n'est jamais réutilisé.
 
 ### Ce que le plugin n'écrit jamais hors de son cache
 

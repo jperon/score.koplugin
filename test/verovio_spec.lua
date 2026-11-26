@@ -55,6 +55,10 @@ local function fake_deps(opts)
             end
             return 4242, 9
         end,
+        applyMemoryLimit = function(limit)
+            calls.memory_limit = limit
+            return opts.limit_fails ~= true
+        end,
         execute = function(argv)
             calls.executed = argv
             return tonumber(opts.status or "0")
@@ -65,10 +69,14 @@ local function fake_deps(opts)
         end,
         readAll = function(fd)
             calls.read_fd = fd
+            calls.read_all = (calls.read_all or 0) + 1
             if calls.written then return calls.written end
             return opts.status or "0"
         end,
-        closeFD = function(fd) calls.closed_fd = fd end,
+        closeFD = function(fd)
+            calls.closed_fd = fd
+            calls.closed = (calls.closed or 0) + 1
+        end,
         isDone = function()
             if opts.is_done then return opts.is_done(calls) end
             if opts.never_done then return false end
@@ -416,5 +424,176 @@ describe("Verovio rendering", function()
         assert.is_nil(calls.read_fd)
         -- Only the two pages beyond the budget are removed.
         assert.are.equal(2, #calls.removed)
+    end)
+end)
+
+describe("Verovio safety limits", function()
+    it("accepts inputs up to the hard cap and refuses Minuit.xml", function()
+        assert.is_true(Verovio.checkInputSize(0))
+        assert.is_true(Verovio.checkInputSize(Verovio.MAX_INPUT_SIZE))
+        local ok, kind, size = Verovio.checkInputSize(Verovio.MAX_INPUT_SIZE + 1)
+        assert.is_nil(ok)
+        assert.are.equal("too_large", kind)
+        assert.are.equal(Verovio.MAX_INPUT_SIZE + 1, size)
+        -- /tmp/Minuit.xml (MusicXML 4.0, 88 pages) is refused before launch.
+        local minuit = 1711579
+        assert.is_true(minuit > Verovio.MAX_INPUT_SIZE)
+        assert.are.equal("too_large", select(2, Verovio.checkInputSize(minuit)))
+        assert.are.equal("stat", select(2, Verovio.checkInputSize(nil)))
+        -- The cap is well below 512 KB, as measured on the device's budget.
+        assert.is_true(Verovio.MAX_INPUT_SIZE < 512 * 1024)
+    end)
+
+    it("requires free space in the cache and in /tmp", function()
+        assert.is_true(Verovio.checkFreeSpace(Verovio.MIN_FREE_BYTES))
+        assert.is_false(Verovio.checkFreeSpace(Verovio.MIN_FREE_BYTES - 1))
+        -- Unknown free space (statvfs failed) must not block rendering.
+        assert.is_true(Verovio.checkFreeSpace(nil))
+    end)
+
+    it("caps the address space of the child before exec", function()
+        local deps, calls = fake_deps{ names = { "score_abc_raw.svg" } }
+        assert(Verovio.render(spec_with{ deps = deps, memory_limit = 65536 }))
+        assert.are.equal(65536, calls.memory_limit)
+    end)
+
+    it("refuses to run when the memory cap cannot be set", function()
+        local deps, calls = fake_deps{
+            names = { "score_abc_raw.svg" },
+            limit_fails = true,
+        }
+        local pages, kind = Verovio.render(spec_with{ deps = deps })
+        assert.is_nil(pages)
+        assert.are.equal("limit", kind)
+        -- The child wrote -1 and the pipe was closed.
+        assert.are.equal("-1", calls.written)
+        assert.are.equal(9, calls.read_fd)
+    end)
+end)
+
+describe("Verovio render lock", function()
+    local function lock_deps(opts)
+        opts = opts or {}
+        local files = {}
+        for path, content in pairs(opts.files or {}) do files[path] = content end
+        local calls = { removed = {} }
+        return {
+            readFile = function(path) return files[path] end,
+            writeFile = function(path, data)
+                if opts.write_fails then return nil, "disk full" end
+                files[path] = data
+                calls.written_path = path
+                calls.written_data = data
+                return true
+            end,
+            removeFile = function(path)
+                calls.removed[#calls.removed + 1] = path
+                files[path] = nil
+                return true
+            end,
+            pidAlive = function(pid) return opts.alive == true and pid == 4242 end,
+            now = 1000,
+            pid = 4242,
+            stale_seconds = 600,
+        }, calls, files
+    end
+
+    it("takes the lock when none exists", function()
+        local deps, calls = lock_deps{}
+        local ok, path = Verovio.acquireLock("/cache", deps)
+        assert.is_true(ok)
+        assert.are.equal("/cache/render.lock", path)
+        assert.are.equal("/cache/render.lock", calls.written_path)
+        assert.are.equal("4242 1000\n", calls.written_data)
+    end)
+
+    it("refuses while a live render holds the lock", function()
+        local deps = lock_deps{
+            alive = true,
+            files = { ["/cache/render.lock"] = "4242 999\n" },
+        }
+        local ok, kind, detail = Verovio.acquireLock("/cache", deps)
+        assert.is_nil(ok)
+        assert.are.equal("busy", kind)
+        assert.are.equal(4242, detail.pid)
+    end)
+
+    it("replaces a lock whose PID is dead", function()
+        local deps, _, files = lock_deps{
+            alive = false,
+            files = { ["/cache/render.lock"] = "999 999\n" },
+        }
+        local ok, path = Verovio.acquireLock("/cache", deps)
+        assert.is_true(ok)
+        assert.are.equal("4242 1000\n", files[path])
+    end)
+
+    it("replaces a lock older than the timeout", function()
+        local deps = lock_deps{
+            alive = true,
+            files = { ["/cache/render.lock"] = "4242 100\n" },
+        }
+        local ok = Verovio.acquireLock("/cache", deps)
+        assert.is_true(ok)
+    end)
+
+    it("releases only its own lock", function()
+        local deps = lock_deps{ files = { ["/cache/render.lock"] = "4242 1000\n" } }
+        assert.is_true(Verovio.releaseLock("/cache/render.lock", deps))
+        local foreign = lock_deps{ files = { ["/cache/render.lock"] = "999 1000\n" } }
+        assert.is_false(Verovio.releaseLock("/cache/render.lock", foreign))
+        -- A missing lock is already released.
+        assert.is_true(Verovio.releaseLock("/cache/render.lock", lock_deps{}))
+    end)
+end)
+
+describe("Verovio cache reuse", function()
+    it("serves complete pages without starting Verovio", function()
+        local names = { "score_abc_p1.svg", "score_abc_p2.svg", "score_abc_ok" }
+        local pages = Verovio.cacheHit(names, "score_abc_p", "score_abc_ok")
+        assert.are.equal(2, #pages)
+        assert.are.equal("score_abc_p1.svg", pages[1])
+    end)
+
+    it("ignores pages left by an incomplete run", function()
+        -- No completion marker: a crash or a failed rename left these behind.
+        assert.is_nil(Verovio.cacheHit({ "score_abc_p1.svg" }, "score_abc_p", "score_abc_ok"))
+        -- Marker but no page: nothing to show.
+        assert.is_nil(Verovio.cacheHit({ "score_abc_ok" }, "score_abc_p", "score_abc_ok"))
+        assert.is_nil(Verovio.cacheHit(nil, "score_abc_p", "score_abc_ok"))
+    end)
+end)
+
+describe("Verovio descriptor hygiene", function()
+    it("never leaks the read end: either readAll or closeFD, never both", function()
+        -- Success: readAllFromFD() closes the descriptor itself.
+        local ok_deps, ok_calls = fake_deps{ names = { "score_abc_raw.svg" } }
+        assert(Verovio.render(spec_with{ deps = ok_deps }))
+        assert.are.equal(1, ok_calls.read_all)
+        assert.is_nil(ok_calls.closed)
+        -- Timeout: the pipe is closed explicitly, nothing is read.
+        local to_deps, to_calls = fake_deps{ names = {}, never_done = true, clock_step = 10 }
+        assert.is_nil(Verovio.render(spec_with{ deps = to_deps, timeout = 5 }))
+        assert.are.equal(1, to_calls.closed)
+        assert.is_nil(to_calls.read_all)
+        -- Page budget: same, the child was killed while writing.
+        local excess = {}
+        for index = 1, Verovio.MAX_PAGES + 1 do
+            excess[index] = string.format("score_abc_raw_%03d.svg", index)
+        end
+        local budget_deps, budget_calls = fake_deps{
+            names = {},
+            listdir_func = function() return excess end,
+            is_done = function(current) return current.terminate > 0 end,
+        }
+        local budget_pages = assert(Verovio.render(spec_with{ deps = budget_deps, memory_limit = 65536 }))
+        assert.are.equal(Verovio.MAX_PAGES, #budget_pages)
+        assert.are.equal(1, budget_calls.closed)
+        assert.is_nil(budget_calls.read_all)
+        -- Spawn failure: no descriptor was ever created.
+        local fail_deps, fail_calls = fake_deps{ spawn_fails = true }
+        assert.is_nil(Verovio.render(spec_with{ deps = fail_deps }))
+        assert.is_nil(fail_calls.closed)
+        assert.is_nil(fail_calls.read_all)
     end)
 end)

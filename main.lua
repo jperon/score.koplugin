@@ -162,6 +162,19 @@ function Score:getCacheDir()
     return cache_dir
 end
 
+local function currentPid()
+    pcall(ffi.cdef, "int getpid(void);")
+    local ok, pid = pcall(function() return ffi.C.getpid() end)
+    return ok and tonumber(pid) or nil
+end
+
+--- Free bytes on the filesystem holding `path`, or nil when unknown.
+local function freeBytes(path)
+    local ok, _, free = pcall(ffiUtil.df, path)
+    if not ok then return nil end
+    return free
+end
+
 local function listCacheFiles(cache_dir)
     local entries = {}
     local ok, iter, dir_obj = pcall(lfs.dir, cache_dir)
@@ -337,8 +350,17 @@ function Score:verovioFailureMessage(kind, detail)
     elseif kind == "no_output" then
         return _("Verovio produced no page (the file may be invalid or unsupported).")
     elseif kind == "too_large" then
-        return T(_("File too large for the score viewer (max %1 MB)."),
-            tostring(math.floor(Verovio.MAX_INPUT_SIZE / (1024 * 1024))))
+        return T(_("Score refused: file too large for this device (%1 KB, limit %2 KB)."),
+            tostring(math.floor((tonumber(detail) or 0) / 1024)),
+            tostring(math.floor(Verovio.MAX_INPUT_SIZE / 1024)))
+    elseif kind == "no_space" then
+        return T(_("Not enough free space to render this score: need at least %1 MB in the cache and in /tmp."),
+            tostring(math.floor(Verovio.MIN_FREE_BYTES / (1024 * 1024))))
+    elseif kind == "busy" then
+        return _("A score is already being rendered. Wait for it to finish.")
+    elseif kind == "limit" then
+        return T(_("Verovio could not be started under its %1 MB memory cap; rendering cancelled."),
+            tostring(math.floor(Verovio.MEMORY_LIMIT_KB / 1024)))
     elseif kind == "copy" then
         return T(_("Cannot copy the score into the cache:\n%1"), tostring(detail))
     elseif kind == "spawn" then
@@ -361,8 +383,9 @@ function Score:renderWithVerovio(file_path, format, cache_dir, setup)
     if not stat then
         return nil, "copy", "cannot stat " .. file_path
     end
-    if (stat.size or 0) > Verovio.MAX_INPUT_SIZE then
-        return nil, "too_large", stat.size
+    local size_ok, size_kind, size_value = Verovio.checkInputSize(stat.size)
+    if not size_ok then
+        return nil, size_kind, size_value
     end
 
     -- One cache name per (file, mtime, size, screen): changing the source or
@@ -373,6 +396,27 @@ function Score:renderWithVerovio(file_path, format, cache_dir, setup)
     local base = "score_" .. hash
     local ext = (file_path:match("%.([%w]+)$") or format):lower()
     local input_copy = string.format("%s/%s_in.%s", cache_dir, base, ext)
+    local page_prefix = base .. "_p"
+    local marker = base .. "_ok"
+
+    -- Reuse the pages of an earlier complete run: opening the same file twice
+    -- must not start Verovio again.
+    local cached = Verovio.cacheHit(listCacheNames(cache_dir), page_prefix, marker)
+    if cached then
+        local paths = {}
+        for index, name in ipairs(cached) do paths[index] = cache_dir .. "/" .. name end
+        paths.truncated_pages = 0
+        paths.exit_code = 0
+        paths.cached = true
+        return paths
+    end
+
+    -- Fail before the device does: an almost full cache or /tmp would abort
+    -- the render halfway through and leave partial pages behind.
+    if not Verovio.checkFreeSpace(freeBytes(cache_dir))
+        or not Verovio.checkFreeSpace(freeBytes("/tmp")) then
+        return nil, "no_space"
+    end
 
     local copy_err = ffiUtil.copyFile(file_path, input_copy)
     if copy_err then
@@ -389,7 +433,8 @@ function Score:renderWithVerovio(file_path, format, cache_dir, setup)
         -- afterwards to <page_prefix><n>.svg so both engines share the same
         -- page naming.
         prefix = base .. "_raw",
-        page_prefix = base .. "_p",
+        page_prefix = page_prefix,
+        marker = marker,
         format = format,
         width = width,
         height = height,
@@ -404,6 +449,13 @@ function Score:renderWithVerovio(file_path, format, cache_dir, setup)
     os.remove(input_copy)
 
     if pages then
+        -- Completion marker: a half-written page set is never served as a
+        -- cache hit after a crash or a failed rename.
+        local file = io.open(cache_dir .. "/" .. marker, "w")
+        if file then
+            file:write(tostring(#pages) .. "\n")
+            file:close()
+        end
         pruneCache(cache_dir)
     end
     return pages, kind, detail
@@ -488,7 +540,30 @@ function Score:openScoreTask(file_path)
     local setup = self:verovioSetup()
 
     if engine == "verovio" and setup then
-        local pages, kind, detail = self:renderWithVerovio(file_path, format, cache_dir, setup)
+        -- One render at a time: two concurrent Verovio processes would each
+        -- take their share of a 249 MB device. The lock is released on every
+        -- path, including errors and a crash of the child (then it is stale).
+        local lock_path
+        local locked, lock_kind, lock_detail = Verovio.acquireLock(cache_dir, {
+            pid = currentPid(),
+        })
+        if not locked then
+            if lock_kind == "busy" then
+                self:showMessage(self:verovioFailureMessage("busy", lock_detail))
+            else
+                self:showMessage(T(_("Cannot create the render lock:\n%1"), tostring(lock_detail)))
+            end
+            return
+        end
+        lock_path = lock_detail
+        local ok, pages, kind, detail = pcall(function()
+            return self:renderWithVerovio(file_path, format, cache_dir, setup)
+        end)
+        Verovio.releaseLock(lock_path, { pid = currentPid() })
+        if not ok then
+            self:showMessage(T(_("Cannot render score:\n%1"), tostring(pages)))
+            return
+        end
         if pages then
             local notices = {}
             local truncated = pages.truncated_pages or 0
