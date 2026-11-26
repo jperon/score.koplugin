@@ -208,6 +208,18 @@ function Verovio.applyMemoryLimit(limit_kb)
     return true
 end
 
+--- Changes the working directory of the current process. Called in the child,
+-- before exec, so a bare `-o` base lands in the cache even when the cache
+-- path contains a dot (Verovio 6.4.1 truncates `-o` at the first dot).
+-- @string path directory to enter
+-- @treturn boolean true on success
+function Verovio.chdir(path)
+    local ok, ffi = pcall(require, "ffi")
+    if not ok then return false end
+    pcall(ffi.cdef, "int chdir(const char *path);")
+    return ffi.C.chdir(path) == 0
+end
+
 local function read_file(path)
     local file = io.open(path, "r")
     if not file then return nil end
@@ -318,14 +330,14 @@ function Verovio.pageUnits(px)
     return math.floor(px * 100 / Verovio.SCALE + 0.5)
 end
 
---- Output base name handed to Verovio `-o`. It is always absolute, so the
--- SVG pages land in the plugin cache whatever the process working directory
--- happens to be.
+--- Output base name handed to Verovio `-o`. The child runs in `spec.dir`, so
+-- this is the bare prefix: an absolute path containing a dot (the Kobo cache
+-- lives under `/mnt/onboard/.adds/`) would be truncated by Verovio 6.4.1.
 -- @tparam table spec { dir, prefix } or an explicit `output_base`
--- @treturn string base path, without extension
+-- @treturn string base name, without extension
 function Verovio.outputBase(spec)
     if spec.output_base then return spec.output_base end
-    return spec.dir .. "/" .. spec.prefix
+    return spec.prefix
 end
 
 --- Builds the Verovio argv list (no shell involved, no quoting needed).
@@ -451,6 +463,10 @@ local function resolve_deps(deps)
     deps.rename = deps.rename or function(from, to) return os.rename(from, to) end
     deps.now = deps.now or os.time
     deps.applyMemoryLimit = deps.applyMemoryLimit or Verovio.applyMemoryLimit
+    deps.chdir = deps.chdir or Verovio.chdir
+    deps.currentdir = deps.currentdir or function()
+        return require("libs/libkoreader-lfs").currentdir()
+    end
     if not deps.sleep then
         deps.sleep = function(seconds)
             -- Runs inside a coroutine: give the UI a chance to react and to
@@ -468,8 +484,8 @@ end
 --- Runs Verovio and collects the resulting SVG pages.
 --
 -- Returns `paths` on success, `nil, kind, detail` on failure where `kind` is
--- one of "spawn", "timeout", "exit", "rename" or "no_output", and `detail`
--- is the exit code for "exit"/"no_output".
+-- one of "prefix", "spawn", "timeout", "exit", "rename", "limit", "chdir" or
+-- "no_output", and `detail` is the exit code for "exit"/"no_output".
 --
 -- @tparam table spec {
 --   binary, resources, input, output_base, format, width, height,
@@ -478,7 +494,26 @@ end
 -- @treturn table|nil list of page paths; the table carries
 --   `truncated_pages` and `exit_code` fields
 function Verovio.render(spec)
+    -- The child runs in `spec.dir` and `-o` is a bare file name: a prefix
+    -- containing a dot or a separator would not designate one page base.
+    if type(spec.prefix) ~= "string" or spec.prefix == ""
+        or spec.prefix:find("[./]") then
+        return nil, "prefix"
+    end
     local deps = resolve_deps(spec.deps)
+
+    -- The child changes directory before exec: paths that stay relative in
+    -- argv would be resolved against the cache rather than the parent's cwd
+    -- (on the Kobo `setup.binary` is `plugins/score.koplugin/bin/verovio-arm`).
+    local function absolute_in_parent(path)
+        if type(path) ~= "string" or path:sub(1, 1) == "/" then return path end
+        return deps.currentdir() .. "/" .. path
+    end
+    local child_spec = {}
+    for key, value in pairs(spec) do child_spec[key] = value end
+    child_spec.binary = absolute_in_parent(spec.binary)
+    child_spec.resources = absolute_in_parent(spec.resources)
+    child_spec.input = absolute_in_parent(spec.input)
 
     -- Drop the output of a previous run for the same source: the new run may
     -- produce fewer pages, and leftovers would be displayed as stale pages.
@@ -492,7 +527,7 @@ function Verovio.render(spec)
     if spec.marker then deps.remove(spec.dir .. "/" .. spec.marker) end
     if spec.before_write then spec.before_write() end
 
-    local argv = Verovio.buildArgv(spec)
+    local argv = Verovio.buildArgv(child_spec)
     local pid, read_fd = deps.spawn(function(_, write_fd)
         -- The parent's runInSubProcess always exits with 0, so the real exit
         -- status of the child we fork here is sent back through the pipe.
@@ -502,6 +537,10 @@ function Verovio.render(spec)
         local limited = deps.applyMemoryLimit(spec.memory_limit or Verovio.MEMORY_LIMIT_KB)
         if not limited then
             deps.writeToFD(write_fd, "-1")
+            return
+        end
+        if not deps.chdir(spec.dir) then
+            deps.writeToFD(write_fd, "-2")
             return
         end
         local status = deps.execute(argv)
@@ -579,6 +618,9 @@ function Verovio.render(spec)
         exit_code = Verovio.decodeExitStatus(raw_status)
         if raw_status and raw_status:match("^%s*%-1%s*$") then
             return nil, "limit"
+        end
+        if raw_status and raw_status:match("^%s*%-2%s*$") then
+            return nil, "chdir"
         end
     end
 

@@ -281,7 +281,7 @@ describe("Verovio child working directory", function()
         local cwd = "/mnt/onboard/.adds/koreader"
         local deps, calls = fake_deps{
             names = { "score_abc_raw.svg" },
-            currentdir = cwd,
+            currentdir = function() return cwd end,
         }
         local spec = spec_with{
             deps = deps,

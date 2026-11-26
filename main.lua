@@ -361,6 +361,8 @@ function Score:verovioFailureMessage(kind, detail)
     elseif kind == "limit" then
         return T(_("Verovio could not be started under its %1 MB memory cap; rendering cancelled."),
             tostring(math.floor(Verovio.MEMORY_LIMIT_KB / 1024)))
+    elseif kind == "chdir" then
+        return _("Cannot enter the score cache directory; rendering cancelled.")
     elseif kind == "copy" then
         return T(_("Cannot copy the score into the cache:\n%1"), tostring(detail))
     elseif kind == "spawn" then
