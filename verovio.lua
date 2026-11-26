@@ -48,6 +48,29 @@ Verovio.FORMATS = {
 -- of roughly 5 px on a 600x800 screen, which stays legible on 16 greys.
 Verovio.SCALE = 70
 
+-- Layout options exposed to the user, in the order they are appended to the
+-- command line. Bounds and defaults come from Verovio 6.4.1 (`options.cpp`);
+-- all values are expressed in MEI units, not pixels. Keeping one definition
+-- table makes the argv deterministic and lets the menu and the cache hash use
+-- exactly the same keys, defaults and bounds.
+Verovio.LAYOUT_OPTIONS = {
+    { key = "spacing_staff", option = "--spacing-staff", default = 12, min = 0, max = 48 },
+    { key = "spacing_system", option = "--spacing-system", default = 4, min = 0, max = 48 },
+    { key = "page_margin_top", option = "--page-margin-top", default = 50, min = 0, max = 500 },
+    { key = "page_margin_bottom", option = "--page-margin-bottom", default = 50, min = 0, max = 500 },
+    { key = "page_margin_left", option = "--page-margin-left", default = 50, min = 0, max = 500 },
+    { key = "page_margin_right", option = "--page-margin-right", default = 50, min = 0, max = 500 },
+}
+
+-- Returns the integer CLI value for one layout key, or nil when the setting
+-- is missing or unusable (in which case Verovio's own default applies).
+local function layoutArgValue(definition, value)
+    local number = tonumber(value)
+    if not number or number ~= number then return nil end
+    number = math.max(definition.min, math.min(definition.max, number))
+    return tostring(math.floor(number + 0.5))
+end
+
 -- Page budget: beyond this, the extra SVG files are deleted and the reader
 -- is told the score was truncated.
 Verovio.MAX_PAGES = 50
@@ -343,10 +366,10 @@ function Verovio.outputBase(spec)
 end
 
 --- Builds the Verovio argv list (no shell involved, no quoting needed).
--- @tparam table spec { binary, resources, input, format, width, height, ... }
+-- @tparam table spec { binary, resources, input, format, width, height, layout, ... }
 -- @treturn table argv
 function Verovio.buildArgv(spec)
-    return {
+    local argv = {
         spec.binary,
         "-r", spec.resources,
         "-f", spec.format,
@@ -357,9 +380,20 @@ function Verovio.buildArgv(spec)
         "--scale", tostring(Verovio.SCALE),
         "--header", "none",
         "--footer", "none",
-        "-o", Verovio.outputBase(spec),
-        spec.input,
     }
+    if type(spec.layout) == "table" then
+        for _, definition in ipairs(Verovio.LAYOUT_OPTIONS) do
+            local value = layoutArgValue(definition, spec.layout[definition.key])
+            if value then
+                argv[#argv + 1] = definition.option
+                argv[#argv + 1] = value
+            end
+        end
+    end
+    argv[#argv + 1] = "-o"
+    argv[#argv + 1] = Verovio.outputBase(spec)
+    argv[#argv + 1] = spec.input
+    return argv
 end
 
 --- Decodes a raw wait status as returned by `waitpid`.
