@@ -480,7 +480,7 @@ local function resolve_deps(deps)
                     if not ok then
                         require("logger").err("Score:", err)
                         local InfoMessage = require("ui/widget/infomessage")
-                        require("ui/uimanager"):show(InfoMessage{
+                        require("ui/uimanager"):show(InfoMessage:new{
                             text = "Cannot render score:\n" .. tostring(err),
                         })
                     end

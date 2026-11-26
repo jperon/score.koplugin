@@ -645,7 +645,9 @@ describe("Verovio default sleep", function()
     it("reports an error raised after the render coroutine yields", function()
         local scheduled, logged, shown
         package.loaded.logger = { err = function(...) logged = { ... } end }
-        package.loaded["ui/widget/infomessage"] = function(args) return args end
+        package.loaded["ui/widget/infomessage"] = {
+            new = function(_, args) return args end,
+        }
         package.loaded["ui/uimanager"] = {
             scheduleIn = function(_, _, callback) scheduled = callback end,
             show = function(_, widget) shown = widget end,
