@@ -1,0 +1,13 @@
+# Test / lint caches
+.luacheckcache
+.busted
+
+# Local render artefacts
+*.png
+*.svg
+*.tmp
+*.log
+
+# Editor / OS noise
+.DS_Store
+*~
