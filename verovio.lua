@@ -292,10 +292,12 @@ function Verovio.acquireLock(dir, opts)
 end
 
 --- Releases a lock, but only when it is still owned by `opts.pid`.
--- @string path lock file path
+-- @string path lock file path; a non-string path (e.g. a failed acquire) is a
+-- no-op returning false, so a caller cannot crash in io.open here
 -- @tparam[opt] table opts { pid, readFile, removeFile }
 -- @treturn boolean
 function Verovio.releaseLock(path, opts)
+    if type(path) ~= "string" then return false end
     opts = opts or {}
     local read_fn = opts.readFile or read_file
     local remove_fn = opts.removeFile or remove_file
@@ -473,7 +475,16 @@ local function resolve_deps(deps)
             -- repaint while Verovio works.
             local co = coroutine.running()
             require("ui/uimanager"):scheduleIn(seconds, function()
-                if co then coroutine.resume(co) end
+                if co then
+                    local ok, err = coroutine.resume(co)
+                    if not ok then
+                        require("logger").err("Score:", err)
+                        local InfoMessage = require("ui/widget/infomessage")
+                        require("ui/uimanager"):show(InfoMessage{
+                            text = "Cannot render score:\n" .. tostring(err),
+                        })
+                    end
+                end
             end)
             coroutine.yield()
         end

@@ -557,7 +557,7 @@ function Score:openScoreTask(file_path)
             end
             return
         end
-        lock_path = lock_detail
+        lock_path = lock_kind -- success returns (true, path), not (true, nil, path)
         local ok, pages, kind, detail = pcall(function()
             return self:renderWithVerovio(file_path, format, cache_dir, setup)
         end)
