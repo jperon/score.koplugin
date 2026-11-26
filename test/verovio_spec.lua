@@ -42,6 +42,7 @@ local function fake_deps(opts)
         renamed = {},
         executed = nil,
         written = nil,
+        child = {}, -- child-side operations, in the order they happened
     }
     local names = {}
     for index, name in ipairs(opts.names or {}) do names[index] = name end
@@ -59,13 +60,21 @@ local function fake_deps(opts)
             calls.memory_limit = limit
             return opts.limit_fails ~= true
         end,
+        chdir = function(path)
+            calls.child[#calls.child + 1] = { op = "chdir", path = path }
+            if opts.chdir_fails then return false, "no such directory" end
+            return true
+        end,
+        currentdir = opts.currentdir,
         execute = function(argv)
             calls.executed = argv
+            calls.child[#calls.child + 1] = { op = "execute", argv = argv }
             return tonumber(opts.status or "0")
         end,
         writeToFD = function(fd, data)
             calls.written = data
             calls.write_fd = fd
+            calls.child[#calls.child + 1] = { op = "write", data = data }
         end,
         readAll = function(fd)
             calls.read_fd = fd
@@ -205,13 +214,15 @@ describe("Verovio command line", function()
         assert.is_truthy(joined:find("-r /plugin/vendor/verovio/data", 1, true))
         assert.is_truthy(joined:find("-f musicxml", 1, true))
         assert.is_truthy(joined:find("-t svg", 1, true))
-        assert.is_truthy(joined:find("-o /cache/score_abc_raw", 1, true))
+        -- The child runs in the cache dir: a dotted cache path would make
+        -- Verovio 6.4.1 truncate -o at the first dot, so -o stays relative.
+        assert.is_truthy(joined:find("-o score_abc_raw", 1, true))
         assert.are.equal("/cache/score_abc_in.abc", argv[#argv])
     end)
 
-    it("writes to an absolute output path derived from the cache dir", function()
+    it("writes a bare output base, since the child chdirs into the cache dir", function()
         local spec = spec_with{}
-        assert.are.equal("/cache/score_abc_raw", Verovio.outputBase(spec))
+        assert.are.equal("score_abc_raw", Verovio.outputBase(spec))
         assert.are.equal("/elsewhere/x", Verovio.outputBase(spec_with{ output_base = "/elsewhere/x" }))
     end)
 
@@ -244,6 +255,68 @@ describe("Verovio command line", function()
         assert.are.equal(139, Verovio.decodeExitStatus("11")) -- SIGSEGV, no core
         assert.is_nil(Verovio.decodeExitStatus(""))
         assert.is_nil(Verovio.decodeExitStatus(nil))
+    end)
+end)
+
+describe("Verovio child working directory", function()
+    it("chdirs into a dotted cache dir before executing with a relative -o base", function()
+        -- /mnt/onboard/.adds/koreader/score_cache: Verovio 6.4.1 truncates an
+        -- absolute -o at the first dot and writes to /mnt/onboard/.svg.
+        local dir = "/mnt/onboard/.adds/koreader/score_cache"
+        local deps, calls = fake_deps{ names = { "score_abc_raw.svg" } }
+        local spec = spec_with{ deps = deps, dir = dir }
+        assert(Verovio.render(spec))
+        local base_index
+        for index, arg in ipairs(calls.executed) do
+            if arg == "-o" then base_index = index break end
+        end
+        assert.is_number(base_index)
+        assert.are.equal("score_abc_raw", calls.executed[base_index + 1])
+        assert.are.equal("chdir", calls.child[1].op)
+        assert.are.equal(dir, calls.child[1].path)
+        assert.are.equal("execute", calls.child[2].op)
+    end)
+
+    it("makes relative binary, resources and input absolute in argv", function()
+        local cwd = "/mnt/onboard/.adds/koreader"
+        local deps, calls = fake_deps{
+            names = { "score_abc_raw.svg" },
+            currentdir = cwd,
+        }
+        local spec = spec_with{
+            deps = deps,
+            binary = "plugins/score.koplugin/bin/verovio-arm",
+            resources = "plugins/score.koplugin/vendor/verovio/data",
+            input = "score_cache/score_abc_in.abc",
+            dir = cwd .. "/score_cache",
+        }
+        assert(Verovio.render(spec))
+        assert.are.equal(cwd .. "/plugins/score.koplugin/bin/verovio-arm", calls.executed[1])
+        assert.are.equal(cwd .. "/plugins/score.koplugin/vendor/verovio/data", calls.executed[3])
+        assert.are.equal(cwd .. "/score_cache/score_abc_in.abc", calls.executed[#calls.executed])
+        -- argv is a copy: the caller's spec keeps its relative paths.
+        assert.are.equal("plugins/score.koplugin/bin/verovio-arm", spec.binary)
+        assert.are.equal("score_cache/score_abc_in.abc", spec.input)
+    end)
+
+    it("reports a child that cannot chdir into the cache dir", function()
+        local deps, calls = fake_deps{ names = {}, chdir_fails = true }
+        local pages, kind = Verovio.render(spec_with{ deps = deps })
+        assert.is_nil(pages)
+        assert.are.equal("chdir", kind)
+        assert.are.equal("-2", calls.written)
+        assert.is_nil(calls.executed)
+    end)
+
+    it("refuses a prefix containing a dot or a slash before spawning", function()
+        for _, prefix in ipairs({ "score.abc_raw", "sub/score_raw" }) do
+            local deps, calls = fake_deps{ names = { "score_abc_raw.svg" } }
+            local pages, kind = Verovio.render(spec_with{ deps = deps, prefix = prefix })
+            assert.is_nil(pages)
+            assert.are.equal("prefix", kind)
+            assert.are.equal(0, calls.spawn)
+            assert.are.equal(0, #calls.removed)
+        end
     end)
 end)
 
