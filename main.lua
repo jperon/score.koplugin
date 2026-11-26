@@ -87,7 +87,7 @@ end
 -- current value, so the effect of a change is visible without opening it.
 function Score:layoutMenuItems()
     local items = {}
-    for _, definition in ipairs(Verovio.LAYOUT_OPTIONS) do
+    for i, definition in ipairs(Verovio.LAYOUT_OPTIONS) do
         local title = LAYOUT_TITLES[definition.key]
         items[#items + 1] = {
             text_func = function()
@@ -366,7 +366,7 @@ end
 -- @treturn table layout keyed by LAYOUT_OPTIONS keys
 function Score:getLayout(cache_dir)
     local layout = {}
-    for _, definition in ipairs(Verovio.LAYOUT_OPTIONS) do
+    for i, definition in ipairs(Verovio.LAYOUT_OPTIONS) do
         layout[definition.key] = definition.default
     end
     cache_dir = cache_dir or self:getCacheDir()
@@ -374,7 +374,7 @@ function Score:getLayout(cache_dir)
     local settings = LuaSettings:open(cache_dir .. "/" .. SETTINGS_FILE)
     local saved = settings:readSetting("layout")
     if type(saved) == "table" then
-        for _, definition in ipairs(Verovio.LAYOUT_OPTIONS) do
+        for i, definition in ipairs(Verovio.LAYOUT_OPTIONS) do
             local value = tonumber(saved[definition.key])
             if value and value == value then
                 local bounded = math.max(definition.min, math.min(definition.max, value))
@@ -501,7 +501,7 @@ function Score:renderWithVerovio(file_path, format, cache_dir, setup)
     -- engine tag keeps Verovio and Lua pages from ever sharing a name.
     local layout = self:getLayout(cache_dir)
     local layout_signature = {}
-    for _, definition in ipairs(Verovio.LAYOUT_OPTIONS) do
+    for i, definition in ipairs(Verovio.LAYOUT_OPTIONS) do
         layout_signature[#layout_signature + 1] =
             definition.key .. "=" .. tostring(layout[definition.key])
     end
