@@ -25,6 +25,7 @@ local InfoMessage = require("ui/widget/infomessage")
 local LuaSettings = require("luasettings")
 local PathChooser = require("ui/widget/pathchooser")
 local RenderImage = require("ui/renderimage")
+local SpinWidget = require("ui/widget/spinwidget")
 local Screen = require("device").screen
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
@@ -44,6 +45,16 @@ local SETTINGS_FILE = "settings.lua"
 -- The rendering notice is only shown when rendering takes a while: on small
 -- scores the whole thing is over before the info message could even appear.
 local RENDER_NOTICE_DELAY = 1
+
+-- Menu labels for the Verovio layout keys, in LAYOUT_OPTIONS order.
+local LAYOUT_TITLES = {
+    spacing_staff = _("Staff spacing"),
+    spacing_system = _("System spacing"),
+    page_margin_top = _("Page margin: top"),
+    page_margin_bottom = _("Page margin: bottom"),
+    page_margin_left = _("Page margin: left"),
+    page_margin_right = _("Page margin: right"),
+}
 
 local Score = WidgetContainer:extend{
     name = "score",
@@ -69,6 +80,42 @@ end
 -- Blocking, but only once per session and it takes milliseconds.
 local function binaryRuns(path)
     return ffiUtil.execute(path, "-v") == 0
+end
+
+--- Menu entries for the six Verovio layout settings. Each spin widget edits
+-- one key of the `layout` table in the settings file; the menu row shows the
+-- current value, so the effect of a change is visible without opening it.
+function Score:layoutMenuItems()
+    local items = {}
+    for _, definition in ipairs(Verovio.LAYOUT_OPTIONS) do
+        local title = LAYOUT_TITLES[definition.key]
+        items[#items + 1] = {
+            text_func = function()
+                return T(_("%1: %2"), title, tostring(self:getLayout()[definition.key]))
+            end,
+            keep_menu_open = true,
+            callback = function()
+                UIManager:show(SpinWidget:new{
+                    value = self:getLayout()[definition.key],
+                    value_min = definition.min,
+                    value_max = definition.max,
+                    default_value = definition.default,
+                    title_text = title,
+                    callback = function(spin)
+                        self:setLayoutValue(definition.key, spin.value)
+                    end,
+                })
+            end,
+        }
+    end
+    items[#items + 1] = {
+        text = _("Reset layout to defaults"),
+        keep_menu_open = true,
+        callback = function()
+            self:resetLayout()
+        end,
+    }
+    return items
 end
 
 function Score:addToMainMenu(menu_items)
@@ -113,6 +160,10 @@ function Score:addToMainMenu(menu_items)
                         end,
                     },
                 },
+            },
+            {
+                text = _("Layout (Verovio)"),
+                sub_item_table = self:layoutMenuItems(),
             },
         },
     }
@@ -307,6 +358,61 @@ function Score:setEngine(engine)
         or _("Render engine: Lua (built-in, ABC only)"))
 end
 
+--- Verovio layout settings, stored alongside `use_verovio` in
+--- `<cache>/settings.lua` under `layout`. A missing key (or a missing table)
+--- keeps Verovio's own default. Saved values are clamped and rounded just
+--- like the values handed to the command line.
+-- @tparam string|nil cache_dir optional already-open cache directory
+-- @treturn table layout keyed by LAYOUT_OPTIONS keys
+function Score:getLayout(cache_dir)
+    local layout = {}
+    for _, definition in ipairs(Verovio.LAYOUT_OPTIONS) do
+        layout[definition.key] = definition.default
+    end
+    cache_dir = cache_dir or self:getCacheDir()
+    if not cache_dir then return layout end
+    local settings = LuaSettings:open(cache_dir .. "/" .. SETTINGS_FILE)
+    local saved = settings:readSetting("layout")
+    if type(saved) == "table" then
+        for _, definition in ipairs(Verovio.LAYOUT_OPTIONS) do
+            local value = tonumber(saved[definition.key])
+            if value and value == value then
+                local bounded = math.max(definition.min, math.min(definition.max, value))
+                layout[definition.key] = math.floor(bounded + 0.5)
+            end
+        end
+    end
+    return layout
+end
+
+--- Saves one layout key and flushes the settings file.
+function Score:setLayoutValue(key, value)
+    local cache_dir, cache_err = self:getCacheDir()
+    if not cache_dir then
+        self:showMessage(T(_("Cannot create score cache:\n%1"), tostring(cache_err)))
+        return
+    end
+    local settings = LuaSettings:open(cache_dir .. "/" .. SETTINGS_FILE)
+    local saved = settings:readSetting("layout")
+    if type(saved) ~= "table" then saved = {} end
+    saved[key] = value
+    settings:saveSetting("layout", saved)
+    pcall(settings.flush, settings)
+end
+
+--- Forgets every layout override: absent settings mean Verovio defaults.
+function Score:resetLayout()
+    local cache_dir, cache_err = self:getCacheDir()
+    if not cache_dir then
+        self:showMessage(T(_("Cannot create score cache:\n%1"), tostring(cache_err)))
+        return
+    end
+    local settings = LuaSettings:open(cache_dir .. "/" .. SETTINGS_FILE)
+    settings:delSetting("layout")
+    pcall(settings.flush, settings)
+    self:showMessage(_("Layout reset to Verovio defaults."))
+end
+
 local function scoreTitle(file_path)
     local name = file_path:match("([^/]+)$") or file_path
     return (name:gsub("%.[%w]+$", ""))
@@ -390,11 +496,18 @@ function Score:renderWithVerovio(file_path, format, cache_dir, setup)
         return nil, size_kind, size_value
     end
 
-    -- One cache name per (file, mtime, size, screen): changing the source or
-    -- the screen size invalidates the pages, the engine tag keeps Verovio and
-    -- Lua pages from ever sharing a name.
-    local hash = md5(string.format("verovio:%s:%s:%s:%dx%d",
-        file_path, tostring(stat.modification or 0), tostring(stat.size or 0), width, height))
+    -- One cache name per (file, mtime, size, screen, layout): changing the
+    -- source, the screen size or a layout setting invalidates the pages; the
+    -- engine tag keeps Verovio and Lua pages from ever sharing a name.
+    local layout = self:getLayout(cache_dir)
+    local layout_signature = {}
+    for _, definition in ipairs(Verovio.LAYOUT_OPTIONS) do
+        layout_signature[#layout_signature + 1] =
+            definition.key .. "=" .. tostring(layout[definition.key])
+    end
+    local hash = md5(string.format("verovio:%s:%s:%s:%dx%d:%s",
+        file_path, tostring(stat.modification or 0), tostring(stat.size or 0), width, height,
+        table.concat(layout_signature, ",")))
     local base = "score_" .. hash
     local ext = (file_path:match("%.([%w]+)$") or format):lower()
     local input_copy = string.format("%s/%s_in.%s", cache_dir, base, ext)
@@ -440,6 +553,7 @@ function Score:renderWithVerovio(file_path, format, cache_dir, setup)
         format = format,
         width = width,
         height = height,
+        layout = layout,
         deps = {
             listdir = function(dir) return listCacheNames(dir) end,
         },

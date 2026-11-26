@@ -92,6 +92,8 @@ Il est découvert automatiquement au démarrage de KOReader.
    - **Render engine: Verovio / Lua** : forcer l'un ou l'autre moteur, ce qui
      permet de comparer les deux rendus sur la Kobo. L'entrée Verovio est
      grisée quand le binaire n'est pas installé.
+   - **Layout (Verovio)** : régler la mise en page produite par Verovio (voir
+     ci-dessous).
 4. Le visualiseur d'images standard s'ouvre. Quand plusieurs pages sont
    nécessaires, utiliser les boutons du visualiseur ou les touches de
    changement de page (flèches) : il n'y a **pas** de balayage horizontal pour
@@ -100,6 +102,29 @@ Il est découvert automatiquement au démarrage de KOReader.
 Le choix du moteur est enregistré dans `<data dir>/score_cache/settings.lua`
 (clé `use_verovio`). En l'absence de cette clé, Verovio est choisi s'il est
 installé, sinon le moteur Lua.
+
+## Réglages de mise en page (Verovio)
+
+Le sous-menu **Layout (Verovio)** propose six réglages appliqués uniquement au
+moteur Verovio (le moteur Lua les ignore). Les valeurs sont en unités MEI,
+passées à Verovio comme options de ligne de commande, bornées puis arrondies à
+l'entier le plus proche :
+
+| Réglage | Option Verovio | Défaut | Plage |
+|---|---|---:|---|
+| Staff spacing | `--spacing-staff` | 12 | 0–48 |
+| System spacing | `--spacing-system` | 4 | 0–48 |
+| Page margin: top | `--page-margin-top` | 50 | 0–500 |
+| Page margin: bottom | `--page-margin-bottom` | 50 | 0–500 |
+| Page margin: left | `--page-margin-left` | 50 | 0–500 |
+| Page margin: right | `--page-margin-right` | 50 | 0–500 |
+
+Chaque valeur se règle avec le widget numérique, le menu restant ouvert, et le
+libellé de l'entrée affiche la valeur courante. Les réglages sont enregistrés
+dans `<data dir>/score_cache/settings.lua` (clé `layout`), dans le même fichier
+que `use_verovio`. Une clé absente reprend le défaut Verovio ; **Reset layout to
+defaults** efface la clé `layout`. Les valeurs font partie du nom du cache :
+modifier un réglage force un nouveau rendu au prochain affichage.
 
 ## Formats et moteurs
 
@@ -214,9 +239,10 @@ est tué par sa propre limite mémoire.
 Les pages SVG sont écrites dans `<data dir>/score_cache/` sous la forme
 `score_<hash>_p<N>.svg`, et les réglages dans
 `<data dir>/score_cache/settings.lua`. Le `<hash>` inclut le nom du fichier, sa
-date de modification, sa taille, les dimensions de l'écran et le moteur : les
-pages sont régénérées quand l'un de ces éléments change, et les pages d'un
-moteur ne sont jamais réutilisées par l'autre.
+date de modification, sa taille, les dimensions de l'écran, le moteur et les
+réglages de mise en page Verovio : les pages sont régénérées quand l'un de ces
+éléments change, et les pages d'un moteur ne sont jamais réutilisées par
+l'autre.
 
 Le cache est borné : au plus 64 fichiers, les plus anciens (par date de
 modification) étant supprimés silencieusement avant chaque nouvelle écriture,
