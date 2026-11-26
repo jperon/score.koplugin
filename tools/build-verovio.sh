@@ -2,7 +2,7 @@
 # Build Verovio (SVG renderer) for the host or cross-compiled for Kobo (ARMv7).
 #
 # Usage:
-#   tools/build-verovio.sh                 # host build -> build-host/verovio
+#   tools/build-verovio.sh                 # host build -> bin/verovio
 #   ARCH=arm tools/build-verovio.sh        # Kobo build -> bin/verovio-arm
 #
 # Tunables (environment):
@@ -80,7 +80,7 @@ if [ "${ARCH}" = "arm" ]; then
     GENERATOR=${GENERATOR:--G Ninja}
 else
     BUILD_DIR=${BUILD_DIR:-${PLUGIN_DIR}/build-host}
-    OUT=${OUT:-${PLUGIN_DIR}/build-host/verovio}
+    OUT=${OUT:-${PLUGIN_DIR}/bin/verovio}
     CMAKE_OPTS+=(
         -DCMAKE_CXX_FLAGS="-ffunction-sections -fdata-sections"
         -DCMAKE_EXE_LINKER_FLAGS="-Wl,--gc-sections"

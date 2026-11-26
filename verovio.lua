@@ -322,7 +322,24 @@ function Verovio.render(spec)
     local timeout = spec.timeout or Verovio.DEFAULT_TIMEOUT
     local started = deps.now()
     local timed_out = false
+    local budget_exceeded = false
+    local excess_seen = 0
     while not deps.isDone(pid) do
+        -- Verovio's command line has no page count option: the only way to
+        -- stop a 500-page score from filling the cache is to watch the files
+        -- it writes. Do it on every poll, so the process is killed as soon
+        -- as the 51st page appears instead of after the whole score.
+        local produced_now = #Verovio.outputPaths(deps.listdir(spec.dir), spec.prefix)
+        if produced_now > Verovio.MAX_PAGES then
+            budget_exceeded = true
+            excess_seen = produced_now - Verovio.MAX_PAGES
+            deps.terminate(pid)
+            local deadline = deps.now() + 5
+            while not deps.isDone(pid) and deps.now() < deadline do
+                deps.sleep(0.05)
+            end
+            break
+        end
         if deps.now() - started > timeout then
             timed_out = true
             deps.terminate(pid)
@@ -335,20 +352,33 @@ function Verovio.render(spec)
         deps.sleep(0.1)
     end
     if timed_out then
+        -- Drop the partial raw SVG pages: the run failed, they are temporary
+        -- files and must not stay in the cache (a repeated timeout would
+        -- otherwise fill the device).
+        for _, name in ipairs(Verovio.outputPaths(deps.listdir(spec.dir), spec.prefix)) do
+            deps.remove(spec.dir .. "/" .. name)
+        end
         deps.closeFD(read_fd)
         return nil, "timeout"
     end
-    local exit_code = Verovio.decodeExitStatus(deps.readAll(read_fd))
+    local exit_code
+    if budget_exceeded then
+        -- The child was killed while writing: reading the pipe could block on
+        -- a process that outlived the kill. The produced pages are still
+        -- collected, the excess is dropped below.
+        deps.closeFD(read_fd)
+    else
+        exit_code = Verovio.decodeExitStatus(deps.readAll(read_fd))
+    end
 
     -- Verovio wrote `prefix.svg` or `prefix_NNN.svg`: rename them to the
     -- `page_prefix<N>.svg` scheme used by the Lua renderer, so the cache
     -- stays uniform and the page order is explicit.
     local produced = Verovio.outputPaths(deps.listdir(spec.dir), spec.prefix)
     local pages = {}
-    local truncated = 0
+    local truncated = excess_seen
     for index, name in ipairs(produced) do
         if index > Verovio.MAX_PAGES then
-            truncated = truncated + 1
             deps.remove(spec.dir .. "/" .. name)
         else
             local destination = string.format("%s/%s%d.svg", spec.dir, spec.page_prefix, index)
@@ -367,8 +397,12 @@ function Verovio.render(spec)
         return nil, "no_output", exit_code
     end
 
+    if #produced > Verovio.MAX_PAGES then
+        truncated = math.max(truncated, #produced - Verovio.MAX_PAGES)
+    end
     pages.truncated_pages = truncated
     pages.exit_code = exit_code
+    pages.page_budget_exceeded = budget_exceeded
     return pages
 end
 

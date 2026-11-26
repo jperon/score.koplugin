@@ -70,6 +70,7 @@ local function fake_deps(opts)
         end,
         closeFD = function(fd) calls.closed_fd = fd end,
         isDone = function()
+            if opts.is_done then return opts.is_done(calls) end
             if opts.never_done then return false end
             return true
         end,
@@ -79,7 +80,10 @@ local function fake_deps(opts)
         sleep = function()
             calls.sleep = calls.sleep + 1
         end,
-        listdir = function() return names end,
+        listdir = function()
+            if opts.listdir_func then return opts.listdir_func(calls) end
+            return names
+        end,
         remove = function(path) calls.removed[#calls.removed + 1] = path end,
         rename = function(from, to)
             if opts.rename_fails then return nil, "boom" end
@@ -187,6 +191,15 @@ describe("Verovio command line", function()
         assert.is_truthy(joined:find("--page-width 857", 1, true))
         assert.is_truthy(joined:find("--page-height 1143", 1, true))
         assert.is_truthy(joined:find("--scale 70", 1, true))
+    end)
+
+    it("keeps a hostile file name in a single argv element", function()
+        -- Arguments are passed to execl(), never to a shell: a file whose
+        -- name contains shell metacharacters stays one opaque argument.
+        local hostile = "/cache/x; rm -rf ~.abc"
+        local argv = Verovio.buildArgv(spec_with{ input = hostile })
+        assert.are.equal(hostile, argv[#argv])
+        assert.is_nil(argv[#argv + 1])
     end)
 
     it("decodes the raw wait status written by the child", function()
@@ -320,6 +333,9 @@ describe("Verovio rendering", function()
         assert.is_nil(calls.read_fd)
         -- The produced pages are ignored, the cache is left alone.
         assert.are.equal(0, #calls.renamed)
+        -- The raw page written before the kill is removed as well, so a
+        -- timed out run leaves no growing temporary file behind.
+        assert.are.equal("/cache/score_abc_raw.svg", calls.removed[#calls.removed])
     end)
 
     it("reports a binary that cannot be started", function()
@@ -348,5 +364,32 @@ describe("Verovio rendering", function()
         -- 53 stale pages cleaned before the run, then the 3 excess pages.
         assert.are.equal(56, #calls.removed)
         assert.are.equal(Verovio.MAX_PAGES, #calls.renamed)
+    end)
+
+    it("kills the binary as soon as the page budget is exceeded", function()
+        local produced = {}
+        for index = 1, Verovio.MAX_PAGES + 2 do
+            produced[index] = string.format("score_abc_raw_%03d.svg", index)
+        end
+        local deps, calls = fake_deps{
+            names = {},
+            listdir_func = function(current)
+                -- Nothing exists before the run; the pages appear once the
+                -- binary has been started.
+                if current.spawn > 0 then return produced end
+                return {}
+            end,
+            is_done = function(current) return current.terminate > 0 end,
+        }
+        local pages = assert(Verovio.render(spec_with{ deps = deps }))
+        assert.are.equal(Verovio.MAX_PAGES, #pages)
+        assert.are.equal(2, pages.truncated_pages)
+        assert.is_true(pages.page_budget_exceeded)
+        assert.are.equal(1, calls.terminate)
+        -- The pipe is closed without being read after the kill.
+        assert.are.equal(9, calls.closed_fd)
+        assert.is_nil(calls.read_fd)
+        -- Only the two pages beyond the budget are removed.
+        assert.are.equal(2, #calls.removed)
     end)
 end)

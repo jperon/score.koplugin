@@ -132,11 +132,16 @@ pied de page.
 - **Fichier trop gros** : refus au-delà de 8 Mo (`Verovio.MAX_INPUT_SIZE`) pour
   préserver la RAM d'un appareil à 256 Mo.
 - **Plafonds** : au plus 50 pages affichées par partition et au plus 64
-  fichiers dans le cache (voir ci-dessous).
+  fichiers dans le cache (voir ci-dessous). Verovio n'offre pas d'option de
+  nombre de pages : le pont surveille les fichiers produits à chaque attente
+  (100 ms) et tue le processus dès que la 51e page apparaît, au lieu de le
+  laisser écrire les 500 pages d'une partition longue.
 - **Fichiers temporaires** : la copie du fichier d'entrée dans le cache et les
   SVG bruts de Verovio sont renommés/supprimés en fin de rendu ; en cas
-  d'échec ou de délai dépassé, seuls les SVG renommés du cache subsistent et ils
-  restent soumis à la purge.
+  d'échec, de délai dépassé ou de SIGSEGV, les SVG bruts déjà écrits sont
+  supprimés et seuls les SVG renommés du cache subsistent, soumis à la purge.
+  Le nettoyage de la copie d'entrée est fait après l'attente, quel que soit le
+  résultat.
 - **Non bloquant** : l'attente du processus se fait dans une coroutine qui rend
   la main à l'UI (`UIManager:scheduleIn`), l'interface reste donc réactive ;
   un message « Rendering score with Verovio… » n'apparaît que si le rendu dure
@@ -205,6 +210,50 @@ Non supporté (volontairement, preuve de concept mono-portée) :
 
 Pour tous ces cas, le moteur Verovio est nécessaire.
 
+## Tester dans l'émulateur puis déployer sur Kobo
+
+Séquence complète, depuis `plugins/score.koplugin/` :
+
+```sh
+# 1. Binaire hôte (x86_64, utilisé par l'émulateur), produit dans bin/verovio
+git submodule update --init --depth 1 vendor/verovio
+nix-shell -p cmake ninja gcc file --run ./tools/build-verovio.sh
+./bin/verovio --version
+
+# 2. Lancer KOReader depuis la racine du dépôt KOReader
+cd /chemin/vers/koreader
+./kodev run
+
+# 3. Dans KOReader : Outils → Score viewer → Open a score file…
+#    - ouvrir un .abc (ou « Show bundled example »)
+#    - ouvrir un .musicxml ou .xml
+#    - vérifier les pages, le changement de page et le repli Lua
+#      (menu « Render engine: Lua / Verovio »)
+
+# 4. Construire le répertoire de déploiement autonome (jamais dans le dépôt)
+cd plugins/score.koplugin
+tools/install-kobo.sh /tmp/score-kobo
+#    ou sans argument : un répertoire temporaire est créé et affiché
+
+# 5. Copier sur l'appareil, puis redémarrer KOReader
+rsync -a /tmp/score-kobo/ /media/kobo/koreader/plugins/score.koplugin/
+```
+
+Tailles mesurées :
+
+| Élément | Taille |
+|---|---|
+| `bin/verovio` (hôte, stripé) | 8,2 Mo |
+| `bin/verovio-arm` (Kobo, stripé) | 2,5 Mo |
+| `verovio-data/` (sous-ensemble minimal) | 6,5 Mo |
+| Répertoire de déploiement complet | 9,0 Mo |
+
+Rappel : `bin/`, `build-host/` et `build-arm/` sont **gitignorés**. Les
+binaires ne sont jamais versionnés ; `tools/build-verovio.sh` les reconstruit,
+`tools/install-kobo.sh` assemble le tout. Le script échoue si
+`bin/verovio-arm` ou une ressource requise manque, et le sous-ensemble copié
+est `Bravura*`, `Leipzig*`, `text/` et `tuning-glyphnames.json`.
+
 ## Tests
 
 Les tests unitaires sont inclus dans le plugin et se lancent depuis son
@@ -223,18 +272,18 @@ luacheck --std luajit+busted \
     abc_parser.lua svg_renderer.lua verovio.lua main.lua _meta.lua test/
 ```
 
+
 ## Limites connues
 
-- Rendu monochrome. Le SVG produit par Verovio utilise des `<g>`/`<use>`
-  (glyphes) ; il a été vérifié hors appareil que le rendu NanoSVG de KOReader
-  l'affiche correctement, mais l'affichage réel sur la Kobo Mini (crengine) n'a
-  pas encore été testé.
-- Verovio génère **toutes** les pages avant que le plafond de 50 pages ne soit
-  appliqué : les pages en trop sont supprimées juste après, mais elles ont été
-  écrites.
+- Rendu monochrome. Le SVG produit par Verovio utilise des `<defs>`, des
+  glyphes `<g>` référencés par `<use xlink:href="#…">`, des `class=` et une
+  feuille `<style>` interne ; il a été rendu sans erreur par LunaSVG de
+  KOReader (600×801, 32 728 pixels non blancs) comme par NanoSVG. Le rendu
+  réel sur la Kobo Mini reste à confirmer visuellement.
 - Verovio 6.4.1 plante (SIGSEGV) sur une entrée ABC invalide ; le plugin le
   signale (`exit code 139`) et repasse au moteur Lua, qui affiche alors une
-  erreur de syntaxe claire.
+  erreur de syntaxe claire. La copie d'entrée et les SVG bruts sont supprimés
+  dans tous les cas, y compris après un délai dépassé.
 - Le moteur Lua reste optimisé pour l'écran 600×800 de la Kobo Mini mais
   utilise les dimensions réelles de l'écran ; bornes mémoire du moteur Lua :
   fichier ABC limité à 512 Ko, 64 notes maximum par mesure et 50 pages maximum
