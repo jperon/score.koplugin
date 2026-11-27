@@ -34,6 +34,10 @@ plugin_dir = source\match "^@(.*)/[^/]+$" or "."
 pid = nil
 read_fd = -1
 write_fd = -1
+down = true
+last_path = nil
+last_w = 0
+last_h = 0
 
 strerror = (err) -> ffi.string C.strerror(err or ffi.errno!)
 
@@ -71,6 +75,7 @@ kill_and_reap = ->
     break if ffi.errno! ~= C.EINTR
     -- retry
   pid = nil
+  down = true
   close_fds!
 
 start = ->
@@ -110,6 +115,7 @@ start = ->
   C.fcntl from_child[0], C.F_SETFD, C.FD_CLOEXEC
   write_fd = to_child[1]
   read_fd = from_child[0]
+  down = false
   true
 
 write_all = (fd, text) ->
@@ -195,12 +201,46 @@ request = (command, timeout) ->
     return nil, err
   parse_reply line
 
+-- One page attempt; transport failures mark the engine down, protocol errors
+-- (e.g. an out-of-range page) do not.
+page_once = (n, bb, width, height) ->
+  ok, err = start!
+  return nil, err unless ok
+  deadline = now_ms! + PAGE_TIMEOUT
+  ok, err = write_all write_fd, "page #{n}\n"
+  unless ok
+    kill_and_reap!
+    return nil, err
+  line, err = read_line deadline
+  unless line
+    kill_and_reap!
+    return nil, err
+  payload, err = parse_reply line
+  return nil, err unless payload
+  count = tonumber payload\match "^%s*(%d+)%s*$"
+  expected = width * height
+  return nil, "unexpected page size: #{payload}" unless count == expected
+
+  ptr = ffi.cast "uint8_t*", bb.data
+  if bb.stride == width
+    ok, err = read_exact read_fd, ptr, expected, deadline
+  else
+    for row = 0, height - 1
+      ok, err = read_exact read_fd, ptr + row * bb.stride, width, deadline
+      break unless ok
+  unless ok
+    kill_and_reap!
+    return nil, err
+  true
+
+local ^  -- forward declare M for the restart closures below
 M = {
   :BIN_NAME
   :ENV_VAR
 
   -- For tests only: PID of our own child, or nil.
   pid: -> pid
+  is_down: -> down
 
   version: ->
     line, err = request "version", VERSION_TIMEOUT
@@ -212,41 +252,43 @@ M = {
     return nil, err unless line
     pages = tonumber line\match "^(%d+)$"
     return nil, "invalid page count: #{line}" unless pages and pages > 0
+    last_path = path
+    last_w = width
+    last_h = height
+    down = false
+    pages
+
+  -- Stops the old child and opens the same score again. Arguments default to
+  -- the last successful open(), so callers can also pass explicit geometry.
+  reopen: (path, width, height) ->
+    path = path or last_path
+    return nil, "no score to reopen" unless path
+    width = width or last_w
+    height = height or last_h
+    M.close!
+    open_path, open_w, open_h = path, width, height
+    pages, err = M.open open_path, open_w, open_h
+    return nil, err unless pages
     pages
 
   -- Reads one page straight into the BB8 buffer, with no Lua byte string.
+  -- A dead engine (kill, broken pipe, timeout, suspend) is restarted once.
   page: (n, bb, width, height) ->
-    ok, err = start!
-    return nil, err unless ok
-    deadline = now_ms! + PAGE_TIMEOUT
-    ok, err = write_all write_fd, "page #{n}\n"
-    unless ok
-      kill_and_reap!
-      return nil, err
-    line, err = read_line deadline
-    unless line
-      kill_and_reap!
-      return nil, err
-    payload, err = parse_reply line
-    return nil, err unless payload
-    count = tonumber payload\match "^%s*(%d+)%s*$"
-    expected = width * height
-    return nil, "unexpected page size: #{payload}" unless count == expected
-
-    ptr = ffi.cast "uint8_t*", bb.data
-    if bb.stride == width
-      ok, err = read_exact read_fd, ptr, expected, deadline
-    else
-      for row = 0, height - 1
-        ok, err = read_exact read_fd, ptr + row * bb.stride, width, deadline
-        break unless ok
-    unless ok
-      kill_and_reap!
-      return nil, err
-    true
+    if down and last_path
+      pages, err = M.reopen!
+      return nil, err unless pages
+    ok, msg = page_once n, bb, width, height
+    return true if ok
+    return nil, msg unless down and last_path
+    pages, err = M.reopen!
+    return nil, msg unless pages
+    ok2, msg2 = page_once n, bb, width, height
+    return true if ok2
+    nil, msg2
 
   -- Graceful quit, then reap (WNOHANG first, SIGKILL if needed): no zombie.
   close: ->
+    down = true
     return true unless pid and pid > 0
     child = pid
     pcall write_all, write_fd, "quit\n"

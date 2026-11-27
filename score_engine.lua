@@ -20,6 +20,10 @@ local plugin_dir = source:match("^@(.*)/[^/]+$" or ".")
 local pid = nil
 local read_fd = -1
 local write_fd = -1
+local down = true
+local last_path = nil
+local last_w = 0
+local last_h = 0
 local strerror
 strerror = function(err)
   return ffi.string(C.strerror(err or ffi.errno()))
@@ -79,6 +83,7 @@ kill_and_reap = function()
     end
   end
   pid = nil
+  down = true
   return close_fds()
 end
 local start
@@ -125,6 +130,7 @@ start = function()
   C.fcntl(from_child[0], C.F_SETFD, C.FD_CLOEXEC)
   write_fd = to_child[1]
   read_fd = from_child[0]
+  down = false
   return true
 end
 local write_all
@@ -252,11 +258,60 @@ request = function(command, timeout)
   end
   return parse_reply(line)
 end
-local M = {
+local page_once
+page_once = function(n, bb, width, height)
+  local ok, err = start()
+  if not (ok) then
+    return nil, err
+  end
+  local deadline = now_ms() + PAGE_TIMEOUT
+  ok, err = write_all(write_fd, "page " .. tostring(n) .. "\n")
+  if not (ok) then
+    kill_and_reap()
+    return nil, err
+  end
+  local line
+  line, err = read_line(deadline)
+  if not (line) then
+    kill_and_reap()
+    return nil, err
+  end
+  local payload
+  payload, err = parse_reply(line)
+  if not (payload) then
+    return nil, err
+  end
+  local count = tonumber(payload:match("^%s*(%d+)%s*$"))
+  local expected = width * height
+  if not (count == expected) then
+    return nil, "unexpected page size: " .. tostring(payload)
+  end
+  local ptr = ffi.cast("uint8_t*", bb.data)
+  if bb.stride == width then
+    ok, err = read_exact(read_fd, ptr, expected, deadline)
+  else
+    for row = 0, height - 1 do
+      ok, err = read_exact(read_fd, ptr + row * bb.stride, width, deadline)
+      if not (ok) then
+        break
+      end
+    end
+  end
+  if not (ok) then
+    kill_and_reap()
+    return nil, err
+  end
+  return true
+end
+local M
+M = {
   BIN_NAME = BIN_NAME,
   ENV_VAR = ENV_VAR,
   pid = function()
     return pid
+  end,
+  is_down = function()
+    return down
   end,
   version = function()
     local line, err = request("version", VERSION_TIMEOUT)
@@ -274,53 +329,53 @@ local M = {
     if not (pages and pages > 0) then
       return nil, "invalid page count: " .. tostring(line)
     end
+    last_path = path
+    last_w = width
+    last_h = height
+    down = false
+    return pages
+  end,
+  reopen = function(path, width, height)
+    path = path or last_path
+    if not (path) then
+      return nil, "no score to reopen"
+    end
+    width = width or last_w
+    height = height or last_h
+    M.close()
+    local open_path, open_w, open_h = path, width, height
+    local pages, err = M.open(open_path, open_w, open_h)
+    if not (pages) then
+      return nil, err
+    end
     return pages
   end,
   page = function(n, bb, width, height)
-    local ok, err = start()
-    if not (ok) then
-      return nil, err
-    end
-    local deadline = now_ms() + PAGE_TIMEOUT
-    ok, err = write_all(write_fd, "page " .. tostring(n) .. "\n")
-    if not (ok) then
-      kill_and_reap()
-      return nil, err
-    end
-    local line
-    line, err = read_line(deadline)
-    if not (line) then
-      kill_and_reap()
-      return nil, err
-    end
-    local payload
-    payload, err = parse_reply(line)
-    if not (payload) then
-      return nil, err
-    end
-    local count = tonumber(payload:match("^%s*(%d+)%s*$"))
-    local expected = width * height
-    if not (count == expected) then
-      return nil, "unexpected page size: " .. tostring(payload)
-    end
-    local ptr = ffi.cast("uint8_t*", bb.data)
-    if bb.stride == width then
-      ok, err = read_exact(read_fd, ptr, expected, deadline)
-    else
-      for row = 0, height - 1 do
-        ok, err = read_exact(read_fd, ptr + row * bb.stride, width, deadline)
-        if not (ok) then
-          break
-        end
+    if down and last_path then
+      local pages, err = M.reopen()
+      if not (pages) then
+        return nil, err
       end
     end
-    if not (ok) then
-      kill_and_reap()
-      return nil, err
+    local ok, msg = page_once(n, bb, width, height)
+    if ok then
+      return true
     end
-    return true
+    if not (down and last_path) then
+      return nil, msg
+    end
+    local pages, err = M.reopen()
+    if not (pages) then
+      return nil, msg
+    end
+    local ok2, msg2 = page_once(n, bb, width, height)
+    if ok2 then
+      return true
+    end
+    return nil, msg2
   end,
   close = function()
+    down = true
     if not (pid and pid > 0) then
       return true
     end
