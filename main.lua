@@ -71,9 +71,6 @@ do
   _with_0.onExit = function(self)
     return Score_engine.close()
   end
-  _with_0.onSuspend = function(self)
-    return Score_engine.close()
-  end
   _with_0.about = function(self)
     local version, err = Score_engine.version()
     local text

@@ -62,9 +62,9 @@ Score = with WidgetContainer\extend
       file_filter: is_supported
       onConfirm: (file_path) -> @open_score file_path
 
-  -- The engraving child must not survive KOReader's exit or a suspend.
+  -- Suspend/Resume are broadcast to the full-screen viewer itself, which
+  -- stops and restarts the engraving child while keeping its page on screen.
   .onExit = => Score_engine.close!
-  .onSuspend = => Score_engine.close!
 
   .about = =>
     version, err = Score_engine.version!

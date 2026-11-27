@@ -8,6 +8,7 @@ Device = require "device"
 Font = require "ui/font"
 Geom = require "ui/geometry"
 GestureRange = require "ui/gesturerange"
+InfoMessage = require "ui/widget/infomessage"
 InputContainer = require "ui/widget/container/inputcontainer"
 RenderText = require "ui/rendertext"
 UIManager = require "ui/uimanager"
@@ -16,7 +17,7 @@ _ = require "gettext"
 
 Screen = Device.screen
 
-import max from math
+import max, min from math
 
 FULL_EVERY = 6       -- one flashing refresh every six page turns
 TOP_STRIP = 60       -- tap there to close
@@ -27,13 +28,17 @@ Viewer = with InputContainer\extend
   covers_fullscreen: true
 
   .init = =>
-    @w = Screen\getWidth!
-    @h = Screen\getHeight!
+    @open_w = Screen\getWidth!
+    @open_h = Screen\getHeight!
+    @w = @open_w
+    @h = @open_h
     @dimen = Geom\new x: 0, y: 0, w: @w, h: @h
     @page = 0
     @turns = 0
     @pages = 0
     @error = nil
+    @suspended = false
+    @needs_restore = false
     @buffer = Blitbuffer.new @w, @h, Blitbuffer.TYPE_BB8
 
     pages, err = Score_engine.open @path, @w, @h
@@ -58,10 +63,35 @@ Viewer = with InputContainer\extend
   -- The buffer is reused: each page reply is read straight into bb.data.
   .render_current = =>
     ok, msg = Score_engine.page @page, @buffer, @w, @h
-    @error = msg unless ok
+    if ok
+      @needs_restore = false
+    else
+      @needs_restore = true
+      @show_restore_error msg
+
+  .show_restore_error = (msg) =>
+    UIManager\show InfoMessage\new
+      text: "#{_("Cannot restore score")}: #{msg}"
+      modal: true
+      timeout: 8
+
+  -- Reopens the same score at the same geometry and clamps the page number.
+  .restore = =>
+    pages, err = Score_engine.reopen @path, @open_w, @open_h
+    unless pages
+      @needs_restore = true
+      @show_restore_error err or _("Cannot restore score")
+      return false
+    @needs_restore = false
+    @error = nil
+    @pages = pages
+    @page = min @page, pages - 1
+    @render_current!
+    UIManager\setDirty @, "full"
+    true
 
   .turn = (delta) =>
-    return false if @error or @pages <= 0
+    return false if @error or @needs_restore or @pages <= 0
     wanted = @page + delta
     return false if wanted < 0 or wanted >= @pages
     @page = wanted
@@ -100,12 +130,31 @@ Viewer = with InputContainer\extend
     UIManager\setDirty @, "full"
     true
 
+  -- A window-level widget receives broadcast Suspend/Resume events: stop the
+  -- child to give its RAM back, but keep the last page on screen.
+  .onSuspend = =>
+    @suspended = true
+    Score_engine.close!
+    true
+
+  .onResume = =>
+    return true unless @suspended
+    @suspended = false
+    UIManager\scheduleIn 0.1, -> @restore!
+    true
+
+  .onExit = =>
+    Score_engine.close!
+    true
+
   .onClose = =>
     UIManager\close @
     true
 
   .onCloseWidget = =>
     @ges_events = {}
+    @suspended = false
+    @needs_restore = false
     if @buffer
       @buffer\free!
       @buffer = nil
@@ -115,6 +164,7 @@ Viewer = with InputContainer\extend
     true
 
   .onTap = (_, g) =>
+    return @restore! if @needs_restore or @error
     pos = g.pos
     px = pos.x or pos[1]
     py = pos.y or pos[2]

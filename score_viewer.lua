@@ -3,14 +3,18 @@ local Device = require("device")
 local Font = require("ui/font")
 local Geom = require("ui/geometry")
 local GestureRange = require("ui/gesturerange")
+local InfoMessage = require("ui/widget/infomessage")
 local InputContainer = require("ui/widget/container/inputcontainer")
 local RenderText = require("ui/rendertext")
 local UIManager = require("ui/uimanager")
 local Score_engine = require("score_engine")
 local _ = require("gettext")
 local Screen = Device.screen
-local max
-max = math.max
+local max, min
+do
+  local _obj_0 = math
+  max, min = _obj_0.max, _obj_0.min
+end
 local FULL_EVERY = 6
 local TOP_STRIP = 60
 local Viewer
@@ -21,8 +25,10 @@ do
     covers_fullscreen = true
   })
   _with_0.init = function(self)
-    self.w = Screen:getWidth()
-    self.h = Screen:getHeight()
+    self.open_w = Screen:getWidth()
+    self.open_h = Screen:getHeight()
+    self.w = self.open_w
+    self.h = self.open_h
     self.dimen = Geom:new({
       x = 0,
       y = 0,
@@ -33,6 +39,8 @@ do
     self.turns = 0
     self.pages = 0
     self.error = nil
+    self.suspended = false
+    self.needs_restore = false
     self.buffer = Blitbuffer.new(self.w, self.h, Blitbuffer.TYPE_BB8)
     local pages, err = Score_engine.open(self.path, self.w, self.h)
     if pages then
@@ -86,12 +94,37 @@ do
   end
   _with_0.render_current = function(self)
     local ok, msg = Score_engine.page(self.page, self.buffer, self.w, self.h)
-    if not (ok) then
-      self.error = msg
+    if ok then
+      self.needs_restore = false
+    else
+      self.needs_restore = true
+      return self:show_restore_error(msg)
     end
   end
+  _with_0.show_restore_error = function(self, msg)
+    return UIManager:show(InfoMessage:new({
+      text = tostring(_("Cannot restore score")) .. ": " .. tostring(msg),
+      modal = true,
+      timeout = 8
+    }))
+  end
+  _with_0.restore = function(self)
+    local pages, err = Score_engine.reopen(self.path, self.open_w, self.open_h)
+    if not (pages) then
+      self.needs_restore = true
+      self:show_restore_error(err or _("Cannot restore score"))
+      return false
+    end
+    self.needs_restore = false
+    self.error = nil
+    self.pages = pages
+    self.page = min(self.page, pages - 1)
+    self:render_current()
+    UIManager:setDirty(self, "full")
+    return true
+  end
   _with_0.turn = function(self, delta)
-    if self.error or self.pages <= 0 then
+    if self.error or self.needs_restore or self.pages <= 0 then
       return false
     end
     local wanted = self.page + delta
@@ -148,12 +181,33 @@ do
     UIManager:setDirty(self, "full")
     return true
   end
+  _with_0.onSuspend = function(self)
+    self.suspended = true
+    Score_engine.close()
+    return true
+  end
+  _with_0.onResume = function(self)
+    if not (self.suspended) then
+      return true
+    end
+    self.suspended = false
+    UIManager:scheduleIn(0.1, function()
+      return self:restore()
+    end)
+    return true
+  end
+  _with_0.onExit = function(self)
+    Score_engine.close()
+    return true
+  end
   _with_0.onClose = function(self)
     UIManager:close(self)
     return true
   end
   _with_0.onCloseWidget = function(self)
     self.ges_events = { }
+    self.suspended = false
+    self.needs_restore = false
     if self.buffer then
       self.buffer:free()
       self.buffer = nil
@@ -164,6 +218,9 @@ do
     return true
   end
   _with_0.onTap = function(self, _, g)
+    if self.needs_restore or self.error then
+      return self:restore()
+    end
     local pos = g.pos
     local px = pos.x or pos[1]
     local py = pos.y or pos[2]
