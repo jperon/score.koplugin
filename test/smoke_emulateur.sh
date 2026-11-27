@@ -17,8 +17,8 @@
 # Variables : KOROOT (checkout KOReader), OUT (sortie), DISPLAY_NUM (98),
 # SMOKE_W / SMOKE_H (800x1100), SMOKE_NAV="x,y;x,y;..." remplace la navigation
 # par défaut jusqu'à l'ouverture de l'échantillon MusicXML.
-# SCORETK_ENGRAVE_LIB : bibliothèque hôte à utiliser (par défaut le debug build
-# de scoretk). La bibliothèque ARM reste dans lib/ du plugin sur la Kobo.
+# SCORETK_ENGRAVE_SERVE : exécutable hôte à utiliser (par défaut le debug build
+# de scoretk). L'exécutable musl statique reste dans bin/ du plugin sur la Kobo.
 #
 # ATTENTION : la fenêtre de l'émulateur est décalée de +34 px en y dans l'écran
 # virtuel (bande noire en haut) ; les coordonnées des clics et des captures
@@ -28,7 +28,7 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 KOROOT=${KOROOT:-/home/jacques/programmes/liseuse/koreader}
 OUT=${OUT:-$HERE/tmp/smoke-$$}
 D=${DISPLAY_NUM:-98}
-SO=${SCORETK_ENGRAVE_LIB:-/home/jacques/tmp/scoretk/wt-ffi/target/debug/libscoretk_engrave_ffi.so}
+SRV=${SCORETK_ENGRAVE_SERVE:-/home/jacques/tmp/scoretk/wt-ffi/target/debug/scoretk-engrave-serve}
 mkdir -p "$HERE/tmp" "$OUT"
 
 EMU="$KOROOT/koreader-emulator-x86_64-unknown-linux-gnu-debug/koreader"
@@ -43,8 +43,8 @@ if [ ! -x "$EMU/luajit" ]; then
   echo "ÉCHEC : émulateur introuvable ($EMU)" >&2
   exit 2
 fi
-if [ ! -r "$SO" ]; then
-  echo "ÉCHEC : bibliothèque scoretk introuvable ($SO)" >&2
+if [ ! -x "$SRV" ]; then
+  echo "ÉCHEC : serveur scoretk introuvable ou non exécutable ($SRV)" >&2
   exit 2
 fi
 if [ -e "$LINK" ] && [ ! -L "$LINK" ]; then
@@ -107,7 +107,7 @@ unset WAYLAND_DISPLAY
 setsid nice -n 19 ionice -c3 prlimit --as=3000000000 env PATH="$WPATH:$PATH" LC_MESSAGES=C SDL_VIDEODRIVER=x11 \
   EMULATE_READER_W=${SMOKE_W:-800} EMULATE_READER_H=${SMOKE_H:-1100} EMULATE_READER_DPI=160 \
   LD_LIBRARY_PATH="$SDL_LIB:${LD_LIBRARY_PATH:-}" \
-  SCORETK_ENGRAVE_LIB="$SO" \
+  SCORETK_ENGRAVE_SERVE="$SRV" \
   sh -c 'cd "$1" && exec ./luajit reader.lua -d "$2"' sh "$EMU" "$HOME" >"$LOG" 2>&1 &
 EPID=$!
 
