@@ -234,7 +234,8 @@ run_step() {
   esac
 }
 if [ "$#" -eq 0 ]; then
-  set -- "click 650 600" "shot page_suivante" "click 150 600" "shot page_precedente"
+  set -- "click 650 600" "shot page_suivante" "suspend" "resume" \
+       "shot apres_reveil" "click 150 600" "shot page_precedente"
 fi
 for etape in "$@"; do run_step "$etape"; done
 
