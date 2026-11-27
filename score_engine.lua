@@ -1,0 +1,357 @@
+local ffi = require("ffi")
+require("ffi/posix_h")
+local C = ffi.C
+pcall(ffi.cdef, [[int execv(const char *, char *const[]);
+typedef void (*st_signal_handler_t)(int);
+st_signal_handler_t signal(int, st_signal_handler_t);
+]])
+pcall(function()
+  return C.signal(13, ffi.cast("st_signal_handler_t", 1))
+end)
+local max
+max = math.max
+local OPEN_TIMEOUT = 30000
+local PAGE_TIMEOUT = 10000
+local VERSION_TIMEOUT = 5000
+local BIN_NAME = "scoretk-engrave-serve"
+local ENV_VAR = "SCORETK_ENGRAVE_SERVE"
+local source = debug.getinfo(1, "S").source
+local plugin_dir = source:match("^@(.*)/[^/]+$" or ".")
+local pid = nil
+local read_fd = -1
+local write_fd = -1
+local strerror
+strerror = function(err)
+  return ffi.string(C.strerror(err or ffi.errno()))
+end
+local now_ms
+now_ms = function()
+  local ts = ffi.new("struct timespec")
+  if C.clock_gettime(C.CLOCK_MONOTONIC, ts) ~= 0 then
+    return 0
+  end
+  return tonumber(ts.tv_sec) * 1000 + math.floor(tonumber(ts.tv_nsec) / 1000000)
+end
+local find_executable
+find_executable = function()
+  local candidates = {
+    plugin_dir .. "/bin/" .. BIN_NAME
+  }
+  local from_env = os.getenv(ENV_VAR)
+  if from_env and from_env ~= "" then
+    table.insert(candidates, from_env)
+  end
+  local errors = { }
+  for _index_0 = 1, #candidates do
+    local path = candidates[_index_0]
+    if C.access(path, 1) == 0 then
+      return path
+    end
+    table.insert(errors, tostring(path) .. ": " .. tostring(strerror()))
+  end
+  return error(("Score: " .. tostring(BIN_NAME) .. " introuvable ou non exécutable (" .. tostring(table.concat(errors, ' ; ')) .. "). ") .. "Copiez l'exécutable dans bin/ du plugin ou définissez " .. tostring(ENV_VAR) .. ".")
+end
+local close_fds
+close_fds = function()
+  if read_fd >= 0 then
+    C.close(read_fd)
+  end
+  if write_fd >= 0 then
+    C.close(write_fd)
+  end
+  read_fd = -1
+  write_fd = -1
+end
+local kill_and_reap
+kill_and_reap = function()
+  if not (pid and pid > 0) then
+    return 
+  end
+  C.kill(pid, 9)
+  local status = ffi.new("int[1]")
+  while true do
+    local ret = C.waitpid(pid, status, 0)
+    if ret == pid or ret == -1 then
+      break
+    end
+    if ffi.errno() ~= C.EINTR then
+      break
+    end
+  end
+  pid = nil
+  return close_fds()
+end
+local start
+start = function()
+  if pid and pid > 0 then
+    return true
+  end
+  local ok, exe = pcall(find_executable)
+  if not (ok) then
+    return nil, tostring(exe)
+  end
+  local to_child = ffi.new("int[2]")
+  local from_child = ffi.new("int[2]")
+  if C.pipe(to_child) ~= 0 then
+    return nil, "pipe failed: " .. tostring(strerror())
+  end
+  if C.pipe(from_child) ~= 0 then
+    return nil, "pipe failed: " .. tostring(strerror())
+  end
+  local child = C.fork()
+  if child < 0 then
+    local err = strerror()
+    C.close(to_child[0])
+    C.close(to_child[1])
+    C.close(from_child[0])
+    C.close(from_child[1])
+    return nil, "fork failed: " .. tostring(err)
+  end
+  if child == 0 then
+    C.dup2(to_child[0], 0)
+    C.dup2(from_child[1], 1)
+    for fd = 3, 256 do
+      C.close(fd)
+    end
+    local argv = ffi.new("char *[2]")
+    argv[0] = ffi.cast("char *", exe)
+    C.execv(exe, argv)
+    C._exit(127)
+  end
+  pid = child
+  C.close(to_child[0])
+  C.close(from_child[1])
+  C.fcntl(to_child[1], C.F_SETFD, C.FD_CLOEXEC)
+  C.fcntl(from_child[0], C.F_SETFD, C.FD_CLOEXEC)
+  write_fd = to_child[1]
+  read_fd = from_child[0]
+  return true
+end
+local write_all
+write_all = function(fd, text)
+  local ptr = ffi.cast("const char *", text)
+  local sent = 0
+  while sent < #text do
+    local _continue_0 = false
+    repeat
+      local n = C.write(fd, ptr + sent, #text - sent)
+      if n > 0 then
+        sent = sent + n
+      elseif n < 0 then
+        local err = ffi.errno()
+        if err == C.EINTR then
+          _continue_0 = true
+          break
+        end
+        if err == C.EPIPE then
+          return nil, "score engine died (broken pipe)"
+        end
+        return nil, "write failed: " .. tostring(strerror(err))
+      else
+        return nil, "score engine died (short write)"
+      end
+      _continue_0 = true
+    until true
+    if not _continue_0 then
+      break
+    end
+  end
+  return true
+end
+local wait_readable
+wait_readable = function(fd, deadline)
+  local pfd = ffi.new("struct pollfd[1]")
+  while true do
+    local remaining = max(0, deadline - now_ms())
+    if remaining == 0 then
+      return nil, "timeout waiting for score engine"
+    end
+    pfd[0].fd = fd
+    pfd[0].events = C.POLLIN
+    pfd[0].revents = 0
+    local n = C.poll(pfd, 1, remaining)
+    if n > 0 then
+      if pfd[0].revents ~= 0 then
+        return true
+      end
+    elseif n == 0 then
+      return nil, "timeout waiting for score engine"
+    elseif ffi.errno() ~= C.EINTR then
+      return nil, "poll failed: " .. tostring(strerror())
+    end
+  end
+end
+local read_exact
+read_exact = function(fd, ptr, count, deadline)
+  local got = 0
+  while got < count do
+    local ok, err = wait_readable(fd, deadline)
+    if not (ok) then
+      return nil, err
+    end
+    local n = C.read(fd, ptr + got, count - got)
+    if n > 0 then
+      got = got + n
+    elseif n == 0 then
+      return nil, "score engine closed the pipe (" .. tostring(got) .. "/" .. tostring(count) .. " bytes)"
+    elseif ffi.errno() ~= C.EINTR then
+      return nil, "read failed: " .. tostring(strerror())
+    end
+  end
+  return true
+end
+local read_line
+read_line = function(deadline)
+  local byte = ffi.new("uint8_t[1]")
+  local parts = { }
+  while true do
+    local ok, err = wait_readable(read_fd, deadline)
+    if not (ok) then
+      return nil, err
+    end
+    local n = C.read(read_fd, byte, 1)
+    if n == 1 then
+      if byte[0] == 10 then
+        break
+      end
+      parts[#parts + 1] = string.char(byte[0])
+    elseif n == 0 then
+      return nil, "score engine closed the pipe"
+    elseif ffi.errno() ~= C.EINTR then
+      return nil, "read failed: " .. tostring(strerror())
+    end
+  end
+  return table.concat(parts)
+end
+local parse_reply
+parse_reply = function(line)
+  if line:match("^ok") then
+    return line:sub(4)
+  end
+  if line:match("^err ") then
+    return nil, line:sub(5)
+  end
+  return nil, "unexpected reply: " .. tostring(line)
+end
+local request
+request = function(command, timeout)
+  local ok, err = start()
+  if not (ok) then
+    return nil, err
+  end
+  ok, err = write_all(write_fd, command .. "\n")
+  if not (ok) then
+    kill_and_reap()
+    return nil, err
+  end
+  local line
+  line, err = read_line(now_ms() + timeout)
+  if not (line) then
+    kill_and_reap()
+    return nil, err
+  end
+  return parse_reply(line)
+end
+local M = {
+  BIN_NAME = BIN_NAME,
+  ENV_VAR = ENV_VAR,
+  pid = function()
+    return pid
+  end,
+  version = function()
+    local line, err = request("version", VERSION_TIMEOUT)
+    if not (line) then
+      return nil, err
+    end
+    return line
+  end,
+  open = function(path, width, height)
+    local line, err = request("open " .. tostring(width) .. " " .. tostring(height) .. " " .. tostring(path), OPEN_TIMEOUT)
+    if not (line) then
+      return nil, err
+    end
+    local pages = tonumber(line:match("^(%d+)$"))
+    if not (pages and pages > 0) then
+      return nil, "invalid page count: " .. tostring(line)
+    end
+    return pages
+  end,
+  page = function(n, bb, width, height)
+    local ok, err = start()
+    if not (ok) then
+      return nil, err
+    end
+    local deadline = now_ms() + PAGE_TIMEOUT
+    ok, err = write_all(write_fd, "page " .. tostring(n) .. "\n")
+    if not (ok) then
+      kill_and_reap()
+      return nil, err
+    end
+    local line
+    line, err = read_line(deadline)
+    if not (line) then
+      kill_and_reap()
+      return nil, err
+    end
+    local payload
+    payload, err = parse_reply(line)
+    if not (payload) then
+      return nil, err
+    end
+    local count = tonumber(payload:match("^%s*(%d+)%s*$"))
+    local expected = width * height
+    if not (count == expected) then
+      return nil, "unexpected page size: " .. tostring(payload)
+    end
+    local ptr = ffi.cast("uint8_t*", bb.data)
+    if bb.stride == width then
+      ok, err = read_exact(read_fd, ptr, expected, deadline)
+    else
+      for row = 0, height - 1 do
+        ok, err = read_exact(read_fd, ptr + row * bb.stride, width, deadline)
+        if not (ok) then
+          break
+        end
+      end
+    end
+    if not (ok) then
+      kill_and_reap()
+      return nil, err
+    end
+    return true
+  end,
+  close = function()
+    if not (pid and pid > 0) then
+      return true
+    end
+    local child = pid
+    pcall(write_all, write_fd, "quit\n")
+    close_fds()
+    local status = ffi.new("int[1]")
+    local ret = C.waitpid(child, status, C.WNOHANG)
+    if ret ~= child and ret ~= -1 then
+      for _ = 1, 20 do
+        C.usleep(10000)
+        ret = C.waitpid(child, status, C.WNOHANG)
+        if ret == child or ret == -1 then
+          break
+        end
+      end
+    end
+    if ret ~= child and ret ~= -1 then
+      C.kill(child, 9)
+      while true do
+        ret = C.waitpid(child, status, 0)
+        if ret == child or ret == -1 then
+          break
+        end
+        if ffi.errno() ~= C.EINTR then
+          break
+        end
+      end
+    end
+    pid = nil
+    return true
+  end
+}
+return M

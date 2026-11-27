@@ -1,0 +1,271 @@
+-- Persistent scoretk engraving subprocess, spoken to over stdin/stdout.
+--
+-- All layout memory lives in the child and returns to the system when it
+-- exits. KOReader only keeps two pipe descriptors and one BB8 page buffer.
+-- Protocol: `version`, `open <w> <h> <path>`, `page <n>`, `close`, `quit`.
+-- Replies are `ok …` / `err <message>`; a page reply is followed by exactly
+-- w*h raw grey bytes (0 = black), row by row, without padding.
+
+ffi = require "ffi"
+require "ffi/posix_h"
+
+C = ffi.C
+
+-- Not declared by KOReader's posix_h; SIG_IGN is (void (*)(int))1 on Linux.
+pcall ffi.cdef, [[
+int execv(const char *, char *const[]);
+typedef void (*st_signal_handler_t)(int);
+st_signal_handler_t signal(int, st_signal_handler_t);
+]]
+pcall -> C.signal(13, ffi.cast("st_signal_handler_t", 1)) -- SIGPIPE
+
+import max from math
+
+OPEN_TIMEOUT = 30000      -- ms; engraving a large score
+PAGE_TIMEOUT = 10000      -- ms; one page render
+VERSION_TIMEOUT = 5000
+
+BIN_NAME = "scoretk-engrave-serve"
+ENV_VAR = "SCORETK_ENGRAVE_SERVE"
+
+source = debug.getinfo(1, "S").source
+plugin_dir = source\match "^@(.*)/[^/]+$" or "."
+
+pid = nil
+read_fd = -1
+write_fd = -1
+
+strerror = (err) -> ffi.string C.strerror(err or ffi.errno!)
+
+now_ms = ->
+  ts = ffi.new "struct timespec"
+  return 0 if C.clock_gettime(C.CLOCK_MONOTONIC, ts) ~= 0
+  tonumber(ts.tv_sec) * 1000 + math.floor tonumber(ts.tv_nsec) / 1000000
+
+find_executable = ->
+  candidates = { plugin_dir .. "/bin/" .. BIN_NAME }
+  from_env = os.getenv ENV_VAR
+  table.insert candidates, from_env if from_env and from_env ~= ""
+  errors = {}
+  for path in *candidates
+    if C.access(path, 1) == 0 -- X_OK
+      return path
+    table.insert errors, "#{path}: #{strerror!}"
+  error "Score: #{BIN_NAME} introuvable ou non exécutable (#{table.concat errors, ' ; '}). " ..
+        "Copiez l'exécutable dans bin/ du plugin ou définissez #{ENV_VAR}."
+
+close_fds = ->
+  C.close read_fd if read_fd >= 0
+  C.close write_fd if write_fd >= 0
+  read_fd = -1
+  write_fd = -1
+
+-- Blocking reaping after a timeout or a broken pipe: SIGKILL was sent first.
+kill_and_reap = ->
+  return unless pid and pid > 0
+  C.kill pid, 9
+  status = ffi.new "int[1]"
+  while true
+    ret = C.waitpid pid, status, 0
+    break if ret == pid or ret == -1
+    break if ffi.errno! ~= C.EINTR
+    -- retry
+  pid = nil
+  close_fds!
+
+start = ->
+  return true if pid and pid > 0
+  ok, exe = pcall find_executable
+  return nil, tostring(exe) unless ok
+
+  to_child = ffi.new "int[2]"
+  from_child = ffi.new "int[2]"
+  return nil, "pipe failed: #{strerror!}" if C.pipe(to_child) ~= 0
+  return nil, "pipe failed: #{strerror!}" if C.pipe(from_child) ~= 0
+
+  child = C.fork!
+  if child < 0
+    err = strerror!
+    C.close to_child[0]
+    C.close to_child[1]
+    C.close from_child[0]
+    C.close from_child[1]
+    return nil, "fork failed: #{err}"
+
+  if child == 0
+    -- stdin/stdout are the protocol pipes; stderr stays in KOReader's log.
+    C.dup2 to_child[0], 0
+    C.dup2 from_child[1], 1
+    for fd = 3, 256
+      C.close fd
+    argv = ffi.new "char *[2]"
+    argv[0] = ffi.cast "char *", exe
+    C.execv exe, argv
+    C._exit 127
+
+  pid = child
+  C.close to_child[0]
+  C.close from_child[1]
+  C.fcntl to_child[1], C.F_SETFD, C.FD_CLOEXEC
+  C.fcntl from_child[0], C.F_SETFD, C.FD_CLOEXEC
+  write_fd = to_child[1]
+  read_fd = from_child[0]
+  true
+
+write_all = (fd, text) ->
+  ptr = ffi.cast "const char *", text
+  sent = 0
+  while sent < #text
+    n = C.write fd, ptr + sent, #text - sent
+    if n > 0
+      sent = sent + n
+    elseif n < 0
+      err = ffi.errno!
+      if err == C.EINTR
+        continue
+      if err == C.EPIPE
+        return nil, "score engine died (broken pipe)"
+      return nil, "write failed: #{strerror err}"
+    else
+      return nil, "score engine died (short write)"
+  true
+
+wait_readable = (fd, deadline) ->
+  pfd = ffi.new "struct pollfd[1]"
+  while true
+    remaining = max 0, deadline - now_ms!
+    return nil, "timeout waiting for score engine" if remaining == 0
+    pfd[0].fd = fd
+    pfd[0].events = C.POLLIN
+    pfd[0].revents = 0
+    n = C.poll pfd, 1, remaining
+    if n > 0
+      return true if pfd[0].revents ~= 0
+    elseif n == 0
+      return nil, "timeout waiting for score engine"
+    elseif ffi.errno! ~= C.EINTR
+      return nil, "poll failed: #{strerror!}"
+
+read_exact = (fd, ptr, count, deadline) ->
+  got = 0
+  while got < count
+    ok, err = wait_readable fd, deadline
+    return nil, err unless ok
+    n = C.read fd, ptr + got, count - got
+    if n > 0
+      got = got + n
+    elseif n == 0
+      return nil, "score engine closed the pipe (#{got}/#{count} bytes)"
+    elseif ffi.errno! ~= C.EINTR
+      return nil, "read failed: #{strerror!}"
+  true
+
+read_line = (deadline) ->
+  byte = ffi.new "uint8_t[1]"
+  parts = {}
+  while true
+    ok, err = wait_readable read_fd, deadline
+    return nil, err unless ok
+    n = C.read read_fd, byte, 1
+    if n == 1
+      break if byte[0] == 10
+      parts[#parts + 1] = string.char byte[0]
+    elseif n == 0
+      return nil, "score engine closed the pipe"
+    elseif ffi.errno! ~= C.EINTR
+      return nil, "read failed: #{strerror!}"
+  table.concat parts
+
+parse_reply = (line) ->
+  return line\sub 4 if line\match "^ok"
+  return nil, line\sub 5 if line\match "^err "
+  nil, "unexpected reply: #{line}"
+
+-- Sends a command and reads its one-line reply; a dead engine is reaped.
+request = (command, timeout) ->
+  ok, err = start!
+  return nil, err unless ok
+  ok, err = write_all write_fd, command .. "\n"
+  unless ok
+    kill_and_reap!
+    return nil, err
+  line, err = read_line now_ms! + timeout
+  unless line
+    kill_and_reap!
+    return nil, err
+  parse_reply line
+
+M = {
+  :BIN_NAME
+  :ENV_VAR
+
+  -- For tests only: PID of our own child, or nil.
+  pid: -> pid
+
+  version: ->
+    line, err = request "version", VERSION_TIMEOUT
+    return nil, err unless line
+    line
+
+  open: (path, width, height) ->
+    line, err = request "open #{width} #{height} #{path}", OPEN_TIMEOUT
+    return nil, err unless line
+    pages = tonumber line\match "^(%d+)$"
+    return nil, "invalid page count: #{line}" unless pages and pages > 0
+    pages
+
+  -- Reads one page straight into the BB8 buffer, with no Lua byte string.
+  page: (n, bb, width, height) ->
+    ok, err = start!
+    return nil, err unless ok
+    deadline = now_ms! + PAGE_TIMEOUT
+    ok, err = write_all write_fd, "page #{n}\n"
+    unless ok
+      kill_and_reap!
+      return nil, err
+    line, err = read_line deadline
+    unless line
+      kill_and_reap!
+      return nil, err
+    payload, err = parse_reply line
+    return nil, err unless payload
+    count = tonumber payload\match "^%s*(%d+)%s*$"
+    expected = width * height
+    return nil, "unexpected page size: #{payload}" unless count == expected
+
+    ptr = ffi.cast "uint8_t*", bb.data
+    if bb.stride == width
+      ok, err = read_exact read_fd, ptr, expected, deadline
+    else
+      for row = 0, height - 1
+        ok, err = read_exact read_fd, ptr + row * bb.stride, width, deadline
+        break unless ok
+    unless ok
+      kill_and_reap!
+      return nil, err
+    true
+
+  -- Graceful quit, then reap (WNOHANG first, SIGKILL if needed): no zombie.
+  close: ->
+    return true unless pid and pid > 0
+    child = pid
+    pcall write_all, write_fd, "quit\n"
+    close_fds!
+    status = ffi.new "int[1]"
+    ret = C.waitpid child, status, C.WNOHANG
+    if ret ~= child and ret ~= -1
+      for _ = 1, 20
+        C.usleep 10000
+        ret = C.waitpid child, status, C.WNOHANG
+        break if ret == child or ret == -1
+    if ret ~= child and ret ~= -1
+      C.kill child, 9
+      while true
+        ret = C.waitpid child, status, 0
+        break if ret == child or ret == -1
+        break if ffi.errno! ~= C.EINTR
+    pid = nil
+    true
+}
+
+return M
