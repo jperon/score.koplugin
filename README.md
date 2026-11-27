@@ -18,15 +18,23 @@ journal KOReader). Protocole en lignes UTF-8 : `version`, `open <w> <h> <chemin>
 `page <n>`, `close`, `quit`. Une réponse `page` est suivie de exactement
 `w × h` octets bruts, lus directement dans `bb.data` (aucune chaîne Lua de
 480 Ko). `SIGPIPE` est ignoré, les lectures ont un délai maximal (30 s pour
-`open`, 10 s pour `page`) et le fils est toujours récolé avec `waitpid`.
+`open`, 10 s pour `page`) et le fils est toujours récolé avec `waitpid`. Si un
+processus meurt (veille, tube cassé, timeout), `reopen` relance le serveur et
+rouvre le même fichier aux mêmes dimensions ; une requête `page` réessaie une
+fois automatiquement avant d'afficher une erreur.
 
 ## Utilisation
 
 Dans KOReader : **Outils → Plus d'outils → Score viewer**, ou « Ouvrir avec… »
 depuis le gestionnaire de fichiers. Tap à droite / swipe à gauche : page
 suivante ; tap à gauche / swipe à droite : page précédente ; tap en haut ou
-touche Back : fermeture. Le serveur est aussi fermé à la sortie et à la mise en
-veille de KOReader.
+touche Back : fermeture.
+
+À la mise en veille, le serveur est arrêté (la RAM est rendue) mais la dernière
+page reste affichée ; au réveil, le serveur est relancé, le fichier rouvert aux
+mêmes dimensions et la même page redessinée après un court `scheduleIn`. Si la
+reprise échoue, un message s'affiche et un tap relance la tentative, la vue
+restant ouverte.
 
 Échantillons : `samples/ode_to_joy.abc` et `samples/test_breaks_page.musicxml`
 (tiré du corpus scoretk, dérivé de sources MuseScore sous GPL-3.0 ; voir
