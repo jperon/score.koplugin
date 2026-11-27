@@ -93,6 +93,9 @@ do
     end
   end
   _with_0.render_current = function(self)
+    if self.suspended then
+      return 
+    end
     local ok, msg = Score_engine.page(self.page, self.buffer, self.w, self.h)
     if ok then
       self.needs_restore = false
@@ -124,7 +127,7 @@ do
     return true
   end
   _with_0.turn = function(self, delta)
-    if self.error or self.needs_restore or self.pages <= 0 then
+    if self.suspended or self.error or self.needs_restore or self.pages <= 0 then
       return false
     end
     local wanted = self.page + delta

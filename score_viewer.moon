@@ -62,6 +62,7 @@ Viewer = with InputContainer\extend
 
   -- The buffer is reused: each page reply is read straight into bb.data.
   .render_current = =>
+    return if @suspended
     ok, msg = Score_engine.page @page, @buffer, @w, @h
     if ok
       @needs_restore = false
@@ -91,7 +92,7 @@ Viewer = with InputContainer\extend
     true
 
   .turn = (delta) =>
-    return false if @error or @needs_restore or @pages <= 0
+    return false if @suspended or @error or @needs_restore or @pages <= 0
     wanted = @page + delta
     return false if wanted < 0 or wanted >= @pages
     @page = wanted
