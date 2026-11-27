@@ -41,6 +41,7 @@ do
     self.error = nil
     self.suspended = false
     self.needs_restore = false
+    self.restore_task = nil
     self.buffer = Blitbuffer.new(self.w, self.h, Blitbuffer.TYPE_BB8)
     local pages, err = Score_engine.open(self.path, self.w, self.h)
     if pages then
@@ -185,6 +186,10 @@ do
     return true
   end
   _with_0.onSuspend = function(self)
+    if self.restore_task then
+      UIManager:unschedule(self.restore_task)
+      self.restore_task = nil
+    end
     self.suspended = true
     Score_engine.close()
     return true
@@ -194,9 +199,14 @@ do
       return true
     end
     self.suspended = false
-    UIManager:scheduleIn(0.1, function()
+    self.restore_task = function()
+      if not (self.buffer) then
+        return 
+      end
+      self.restore_task = nil
       return self:restore()
-    end)
+    end
+    UIManager:scheduleIn(0.1, self.restore_task)
     return true
   end
   _with_0.onExit = function(self)
@@ -209,6 +219,10 @@ do
   end
   _with_0.onCloseWidget = function(self)
     self.ges_events = { }
+    if self.restore_task then
+      UIManager:unschedule(self.restore_task)
+      self.restore_task = nil
+    end
     self.suspended = false
     self.needs_restore = false
     if self.buffer then

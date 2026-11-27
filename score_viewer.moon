@@ -39,6 +39,7 @@ Viewer = with InputContainer\extend
     @error = nil
     @suspended = false
     @needs_restore = false
+    @restore_task = nil
     @buffer = Blitbuffer.new @w, @h, Blitbuffer.TYPE_BB8
 
     pages, err = Score_engine.open @path, @w, @h
@@ -134,6 +135,9 @@ Viewer = with InputContainer\extend
   -- A window-level widget receives broadcast Suspend/Resume events: stop the
   -- child to give its RAM back, but keep the last page on screen.
   .onSuspend = =>
+    if @restore_task
+      UIManager\unschedule @restore_task
+      @restore_task = nil
     @suspended = true
     Score_engine.close!
     true
@@ -141,7 +145,11 @@ Viewer = with InputContainer\extend
   .onResume = =>
     return true unless @suspended
     @suspended = false
-    UIManager\scheduleIn 0.1, -> @restore!
+    @restore_task = ->
+      return unless @buffer
+      @restore_task = nil
+      @restore!
+    UIManager\scheduleIn 0.1, @restore_task
     true
 
   .onExit = =>
@@ -154,6 +162,9 @@ Viewer = with InputContainer\extend
 
   .onCloseWidget = =>
     @ges_events = {}
+    if @restore_task
+      UIManager\unschedule @restore_task
+      @restore_task = nil
     @suspended = false
     @needs_restore = false
     if @buffer
