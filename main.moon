@@ -1,0 +1,87 @@
+-- Score viewer plugin: engraves scores with libscoretk_engrave.so via LuaJIT
+-- FFI and displays one grey page at a time. No external binary, no SVG cache.
+
+DataStorage = require "datastorage"
+DocumentRegistry = require "document/documentregistry"
+InfoMessage = require "ui/widget/infomessage"
+PathChooser = require "ui/widget/pathchooser"
+UIManager = require "ui/uimanager"
+WidgetContainer = require "ui/widget/container/widgetcontainer"
+util = require "util"
+_ = require "gettext"
+Score_ffi = require "score_ffi"
+
+-- Formats accepted by scoretk's readers. Also used as the file chooser filter
+-- and by KOReader's "Open with" dialog.
+EXTENSIONS = {
+  mscz: true
+  mscx: true
+  musicxml: true
+  xml: true
+  mxl: true
+  mei: true
+  abc: true
+  ly: true
+  mid: true
+  midi: true
+  gabc: true
+}
+
+is_supported = (path) ->
+  return false unless path
+  suffix = util\getFileNameSuffix(path)\lower!
+  EXTENSIONS[suffix] == true
+
+Score = with WidgetContainer\extend
+  name: "score"
+  is_doc_only: false
+  fullname: _("Score viewer")
+
+  .init = =>
+    @ui.menu\registerToMainMenu @
+    DocumentRegistry\addAuxProvider
+      provider_name: @fullname
+      provider: @name
+      order: 40
+      disable_file: true
+      disable_type: false
+
+  .isFileTypeSupported = (file) => is_supported file
+
+  .openFile = (file) => @open_score file
+
+  .open_score = (path) =>
+    Viewer = require "score_viewer"
+    UIManager\show Viewer\new path: path
+
+  .choose_file = =>
+    UIManager\show PathChooser\new
+      select_directory: false
+      select_file: true
+      path: DataStorage\getDataDir!
+      file_filter: is_supported
+      onConfirm: (file_path) -> @open_score file_path
+
+  .about = =>
+    version, err = Score_ffi.version!
+    text = if version
+      "scoretk #{version}"
+    else
+      "scoretk: #{err}"
+    UIManager\show InfoMessage\new
+      text: text
+      modal: true
+      timeout: 10
+
+  .addToMainMenu = (menu_items) =>
+    menu_items.score_viewer =
+      text: @fullname
+      sorting_hint: "more_tools"
+      sub_item_table: {
+        {text: _("Open a score file…"), callback: -> @choose_file!}
+        {text: _("Example: Ode to Joy (ABC)"), callback: -> @open_score "#{@path}/samples/ode_to_joy.abc"}
+        {text: _("Example: MusicXML"), callback: -> @open_score "#{@path}/samples/test_breaks_page.musicxml"}
+        {text: _("About / version"), callback: -> @about!}
+      }
+
+return Score
