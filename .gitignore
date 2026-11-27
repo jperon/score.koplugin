@@ -12,8 +12,6 @@
 .DS_Store
 *~
 
-# Verovio build artefacts (never committed)
-build-host/
-build-arm/
-build-nix/
-bin/
+# Local build artefacts and scratch space
+lib/
+tmp/
