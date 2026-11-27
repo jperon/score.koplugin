@@ -1,64 +1,67 @@
-# Score viewer (scoretk / FFI)
+# Score viewer (scoretk, processus auxiliaire)
 
-Affiche des partitions directement dans un tampon gris 8 bits, sans binaire
-externe, sans SVG et sans cache de pages. La bibliothèque Rust
-`libscoretk_engrave.so` est appelée par LuaJIT FFI ; une seule page est rendue
-à la fois dans un `Blitbuffer` réutilisé (`w × h` octets, 0 = noir).
+Affiche des partitions en gravant chaque page dans un unique tampon gris 8 bits
+(`Blitbuffer`, `w × h` octets, 0 = noir), sans SVG, sans PNG et sans cache de
+pages. La mise en page tourne dans un **processus musl statique** séparé,
+`scoretk-engrave-serve`, gardé vivant tant qu'une partition est ouverte : toute
+la mémoire de gravure revient au système quand il s'arrête. L'appareil cible
+(Kobo Mini : glibc 2.11.1, noyau 2.6.35) ne peut pas charger une bibliothèque
+Rust dans KOReader.
 
 Formats lus : `.mscz`, `.mscx`, `.musicxml`, `.xml`, `.mxl`, `.mei`, `.abc`,
 `.ly`, `.mid`, `.midi`, `.gabc`.
 
+## Architecture
+
+Le plugin parle au serveur par deux tubes (stdin/stdout ; stderr reste dans le
+journal KOReader). Protocole en lignes UTF-8 : `version`, `open <w> <h> <chemin>`,
+`page <n>`, `close`, `quit`. Une réponse `page` est suivie de exactement
+`w × h` octets bruts, lus directement dans `bb.data` (aucune chaîne Lua de
+480 Ko). `SIGPIPE` est ignoré, les lectures ont un délai maximal (30 s pour
+`open`, 10 s pour `page`) et le fils est toujours récolé avec `waitpid`.
+
 ## Utilisation
 
-Dans KOReader : **Outils → Plus d'outils → Score viewer**. Ou ouvrir un fichier
-depuis le gestionnaire de fichiers (« Ouvrir avec… »). Tap à droite / swipe à
-gauche : page suivante ; tap à gauche / swipe à droite : page précédente ;
-tap en haut ou touche Back : fermeture. Sur les appareils à touches physiques,
-les touches Précédent/Suivant tournent les pages. L'indicateur « page n / N »
-est affiché en bas à droite.
+Dans KOReader : **Outils → Plus d'outils → Score viewer**, ou « Ouvrir avec… »
+depuis le gestionnaire de fichiers. Tap à droite / swipe à gauche : page
+suivante ; tap à gauche / swipe à droite : page précédente ; tap en haut ou
+touche Back : fermeture. Le serveur est aussi fermé à la sortie et à la mise en
+veille de KOReader.
 
-Deux échantillons sont fournis : `samples/ode_to_joy.abc` et
-`samples/test_breaks_page.musicxml` (tiré du corpus scoretk, dérivé de sources
-MuseScore sous GPL-3.0 ; voir `NOTICE` et `tests/corpus/SOURCES.md` dans
-scoretk).
+Échantillons : `samples/ode_to_joy.abc` et `samples/test_breaks_page.musicxml`
+(tiré du corpus scoretk, dérivé de sources MuseScore sous GPL-3.0 ; voir
+`NOTICE` et `tests/corpus/SOURCES.md` dans scoretk).
 
-## Installation
+## Installation et construction
 
-Copier le contenu du plugin dans `koreader/plugins/score.koplugin/` puis
-placer la bibliothèque **ARM (Kobo)** ici :
+Copier le plugin dans `koreader/plugins/score.koplugin/` et placer l'exécutable
+**ARM statique** ici :
 
 ```
-koreader/plugins/score.koplugin/lib/libscoretk_engrave.so
+koreader/plugins/score.koplugin/bin/scoretk-engrave-serve
 ```
 
-`tools/install-kobo.sh DEST [LIB]` prépare ce répertoire (la bibliothèque peut
-aussi être donnée par `SCORETK_ENGRAVE_KOBO_LIB`) ; il n'envoie rien sur
-l'appareil. Pour le développement sur hôte, la variable `SCORETK_ENGRAVE_LIB`
-remplace le chemin de la bibliothèque.
+`tools/install-kobo.sh DEST [SERVER]` prépare ce répertoire (le chemin peut
+aussi venir de `SCORETK_ENGRAVE_SERVE_KOBO`) ; rien n'est envoyé à l'appareil.
+Pour le développement sur hôte, `SCORETK_ENGRAVE_SERVE` remplace le chemin.
 
-Construction de la bibliothèque dans le dépôt scoretk :
+Construction de l'exécutable dans le dépôt scoretk :
 
 ```
-nix build .#engrave-ffi-kobo          # cible Kobo de l'étape P6
+nice -n 19 ionice -c3 scripts/build-engrave-serve-kobo.sh
+# -> target/armv7-unknown-linux-musleabihf/kobo/scoretk-engrave-serve
 ```
-
-Si cette cible n'est pas encore présente dans votre révision, construire avec
-la chaîne croisée KOReader puis renommer `libscoretk_engrave_ffi.so` en
-`libscoretk_engrave.so`. Le nom de fichier `lib/libscoretk_engrave.so` est fixe
-côté plugin.
-
-## Limites
-
-Le moteur de gravure de scoretk est encore en phase P6 : la notation affichée
-est volontairement minimale (pas de zoom, de recherche ni de surlignage), et
-les grandes partitions peuvent prendre du temps à ouvrir. La mémoire reste
-bornée à un tampon de page, plus le document en cours ; le document est libéré
-à la fermeture.
 
 Sources MoonScript (`.moon`) et Lua compilé (`.lua`) sont fournis côte à côte ;
 KOReader charge les `.lua`. Tests :
 
 ```
-SCORETK_ENGRAVE_LIB=/chemin/libscoretk_engrave_ffi.so luajit test/score_ffi_spec.lua
+SCORETK_ENGRAVE_SERVE=/chemin/scoretk-engrave-serve luajit test/score_engine_spec.lua
 test/smoke_emulateur.sh          # émulateur KOReader sous Xvfb uniquement
 ```
+
+## Limites
+
+Gravure encore au stade P6 : notation minimale, pas de zoom ni de recherche ;
+les grandes partitions peuvent être lentes à ouvrir. La mémoire reste bornée à
+un tampon de page côté KOReader et au document en cours côté serveur.

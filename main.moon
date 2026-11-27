@@ -1,5 +1,5 @@
--- Score viewer plugin: engraves scores with libscoretk_engrave.so via LuaJIT
--- FFI and displays one grey page at a time. No external binary, no SVG cache.
+-- Score viewer plugin: a persistent scoretk engraving subprocess draws one
+-- grey page at a time into a reusable buffer. No SVG, PNG or page cache.
 
 DataStorage = require "datastorage"
 DocumentRegistry = require "document/documentregistry"
