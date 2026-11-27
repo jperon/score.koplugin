@@ -13,5 +13,5 @@
 *~
 
 # Local build artefacts and scratch space
-lib/
+bin/
 tmp/
