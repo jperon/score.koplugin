@@ -9,7 +9,7 @@ UIManager = require "ui/uimanager"
 WidgetContainer = require "ui/widget/container/widgetcontainer"
 util = require "util"
 _ = require "gettext"
-Score_ffi = require "score_ffi"
+Score_engine = require "score_engine"
 
 -- Formats accepted by scoretk's readers. Also used as the file chooser filter
 -- and by KOReader's "Open with" dialog.
@@ -62,8 +62,12 @@ Score = with WidgetContainer\extend
       file_filter: is_supported
       onConfirm: (file_path) -> @open_score file_path
 
+  -- The engraving child must not survive KOReader's exit or a suspend.
+  .onExit = => Score_engine.close!
+  .onSuspend = => Score_engine.close!
+
   .about = =>
-    version, err = Score_ffi.version!
+    version, err = Score_engine.version!
     text = if version
       "scoretk #{version}"
     else

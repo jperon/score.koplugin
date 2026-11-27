@@ -1,10 +1,8 @@
 -- Full-screen scoretk viewer: one engraved page at a time in a single BB8.
 --
--- No SVG, no PNG, no page cache: st_render_page writes straight into the
--- reusable blitbuffer, which is blitted to the screen by paintTo. Opening a
--- document and rendering a page are the only expensive operations.
+-- No SVG, no PNG, no page cache: the engraving subprocess writes straight
+-- into the reusable blitbuffer, which is blitted to the screen by paintTo.
 
-ffi = require "ffi"
 Blitbuffer = require "ffi/blitbuffer"
 Device = require "device"
 Font = require "ui/font"
@@ -13,7 +11,7 @@ GestureRange = require "ui/gesturerange"
 InputContainer = require "ui/widget/container/inputcontainer"
 RenderText = require "ui/rendertext"
 UIManager = require "ui/uimanager"
-Score_ffi = require "score_ffi"
+Score_engine = require "score_engine"
 _ = require "gettext"
 
 Screen = Device.screen
@@ -36,17 +34,14 @@ Viewer = with InputContainer\extend
     @turns = 0
     @pages = 0
     @error = nil
-    @doc = nil
     @buffer = Blitbuffer.new @w, @h, Blitbuffer.TYPE_BB8
 
-    @doc, @error = Score_ffi.open @path, @w, @h
-    if @doc
-      @pages = max 0, Score_ffi.page_count @doc
-      @error = _("No page in this score") if @pages == 0
-    if @error
-      @doc = nil
-    else
+    pages, err = Score_engine.open @path, @w, @h
+    if pages
+      @pages = pages
       @render_current!
+    else
+      @error = err or _("Cannot open this score")
 
     @refresh_mode = Device\hasKaleidoWfm! and "partial" or "ui"
     if Device\hasKeys!
@@ -60,15 +55,13 @@ Viewer = with InputContainer\extend
         Tap: {GestureRange\new ges: "tap", range: range}
         Swipe: {GestureRange\new ges: "swipe", range: range}
 
-  -- The buffer is reused: st_render_page clears it to white before drawing.
+  -- The buffer is reused: each page reply is read straight into bb.data.
   .render_current = =>
-    return unless @doc
-    ok, msg = Score_ffi.render @doc, @page, ffi.cast("uint8_t*", @buffer.data),
-      @w, @h, @buffer.stride
+    ok, msg = Score_engine.page @page, @buffer, @w, @h
     @error = msg unless ok
 
   .turn = (delta) =>
-    return false unless @doc and @pages > 0
+    return false if @error or @pages <= 0
     wanted = @page + delta
     return false if wanted < 0 or wanted >= @pages
     @page = wanted
@@ -116,8 +109,7 @@ Viewer = with InputContainer\extend
     if @buffer
       @buffer\free!
       @buffer = nil
-    Score_ffi.close @doc if @doc
-    @doc = nil
+    Score_engine.close!
     UIManager\setDirty nil, "full"
     collectgarbage!
     true

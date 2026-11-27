@@ -1,4 +1,3 @@
-local ffi = require("ffi")
 local Blitbuffer = require("ffi/blitbuffer")
 local Device = require("device")
 local Font = require("ui/font")
@@ -7,7 +6,7 @@ local GestureRange = require("ui/gesturerange")
 local InputContainer = require("ui/widget/container/inputcontainer")
 local RenderText = require("ui/rendertext")
 local UIManager = require("ui/uimanager")
-local Score_ffi = require("score_ffi")
+local Score_engine = require("score_engine")
 local _ = require("gettext")
 local Screen = Device.screen
 local max
@@ -34,19 +33,13 @@ do
     self.turns = 0
     self.pages = 0
     self.error = nil
-    self.doc = nil
     self.buffer = Blitbuffer.new(self.w, self.h, Blitbuffer.TYPE_BB8)
-    self.doc, self.error = Score_ffi.open(self.path, self.w, self.h)
-    if self.doc then
-      self.pages = max(0, Score_ffi.page_count(self.doc))
-      if self.pages == 0 then
-        self.error = _("No page in this score")
-      end
-    end
-    if self.error then
-      self.doc = nil
-    else
+    local pages, err = Score_engine.open(self.path, self.w, self.h)
+    if pages then
+      self.pages = pages
       self:render_current()
+    else
+      self.error = err or _("Cannot open this score")
     end
     self.refresh_mode = Device:hasKaleidoWfm() and "partial" or "ui"
     if Device:hasKeys() then
@@ -92,16 +85,13 @@ do
     end
   end
   _with_0.render_current = function(self)
-    if not (self.doc) then
-      return 
-    end
-    local ok, msg = Score_ffi.render(self.doc, self.page, ffi.cast("uint8_t*", self.buffer.data), self.w, self.h, self.buffer.stride)
+    local ok, msg = Score_engine.page(self.page, self.buffer, self.w, self.h)
     if not (ok) then
       self.error = msg
     end
   end
   _with_0.turn = function(self, delta)
-    if not (self.doc and self.pages > 0) then
+    if self.error or self.pages <= 0 then
       return false
     end
     local wanted = self.page + delta
@@ -168,10 +158,7 @@ do
       self.buffer:free()
       self.buffer = nil
     end
-    if self.doc then
-      Score_ffi.close(self.doc)
-    end
-    self.doc = nil
+    Score_engine.close()
     UIManager:setDirty(nil, "full")
     collectgarbage()
     return true

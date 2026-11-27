@@ -6,7 +6,7 @@ local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local util = require("util")
 local _ = require("gettext")
-local Score_ffi = require("score_ffi")
+local Score_engine = require("score_engine")
 local EXTENSIONS = {
   mscz = true,
   mscx = true,
@@ -68,8 +68,14 @@ do
       end
     }))
   end
+  _with_0.onExit = function(self)
+    return Score_engine.close()
+  end
+  _with_0.onSuspend = function(self)
+    return Score_engine.close()
+  end
   _with_0.about = function(self)
-    local version, err = Score_ffi.version()
+    local version, err = Score_engine.version()
     local text
     if version then
       text = "scoretk " .. tostring(version)
