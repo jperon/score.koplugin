@@ -80,6 +80,22 @@ status = ffi.new "int[1]"
 assert C.waitpid(child, status, C.WNOHANG) == -1, "engine child left as zombie"
 print "OK: no zombie after external kill"
 
+-- The next page request restarts the engine and reopens the same score once.
+ok, msg = Engine.page 0, bb, width, height
+assert ok, "page after kill: #{msg}"
+dark = 0
+for i = 0, width * height - 1
+  dark = dark + 1 if buffer[i] < 128
+assert dark > 0, "page after kill has no black pixel"
+print "OK: dead engine reopened automatically on page request (#{dark} dark pixels)"
+
+Engine.close!
+pages, err = Engine.reopen "samples/ode_to_joy.abc", width, height
+assert pages, "explicit reopen: #{err}"
+ok, msg = Engine.page 0, bb, width, height
+assert ok, "page after explicit reopen: #{msg}"
+print "OK: explicit reopen restored page 0"
+
 Engine.close!
 assert Engine.pid! == nil, "engine still running after close"
 print "OK: score_engine"

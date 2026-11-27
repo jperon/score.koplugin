@@ -6,6 +6,8 @@
 #           "wait S"     attend S secondes
 #           "shot NOM"   capture -> $OUT/NOM.png
 #           "key K"      envoie une touche (xdotool key)
+#           "suspend"    broadcast Suspend, vérifie qu'aucun moteur ne tourne
+#           "resume"     broadcast Resume, vérifie que le moteur revient
 #
 # Le script teste LE WORKTREE COURANT : il crée temporairement le lien
 # plugins/score.koplugin de l'émulateur vers lui, lance l'émulateur, puis
@@ -29,10 +31,12 @@ KOROOT=${KOROOT:-/home/jacques/programmes/liseuse/koreader}
 OUT=${OUT:-$HERE/tmp/smoke-$$}
 D=${DISPLAY_NUM:-98}
 SRV=${SCORETK_ENGRAVE_SERVE:-/home/jacques/tmp/scoretk/wt-ffi/target/debug/scoretk-engrave-serve}
-mkdir -p "$HERE/tmp" "$OUT"
+CTRL="$HERE/tmp/smoke-ctrl-$$"
+mkdir -p "$HERE/tmp" "$OUT" "$CTRL"
 
 EMU="$KOROOT/koreader-emulator-x86_64-unknown-linux-gnu-debug/koreader"
 LINK="$EMU/plugins/score.koplugin"
+TESTPLUG="$EMU/plugins/zzscoretest.koplugin"
 LOG="$OUT/emulateur.log"
 LOCK="$HERE/tmp/emulateur.lock"
 
@@ -65,10 +69,46 @@ restore() {
   else
     rm -f "$LINK"
   fi
+  rm -rf "$TESTPLUG" "$CTRL"
   [ -n "${XPID:-}" ] && kill "$XPID" 2>/dev/null
 }
 trap restore EXIT INT TERM
 ln -sfn "$HERE" "$LINK"
+
+# Plugin DE TEST UNIQUEMENT : diffuse Suspend/Resume quand le script touche un
+# fichier de $CTRL. L'émulateur n'a pas de broadcast natif accessible (F2 ne
+# fait que montrer l'écran de veille), ce plugin disparaît avec le trap.
+mkdir -p "$TESTPLUG"
+cat > "$TESTPLUG/_meta.lua" <<'META'
+return {
+  name = "zzscoretest",
+  fullname = "Score smoke test",
+  description = "Broadcasts Suspend/Resume on control files (tests only)",
+}
+META
+cat > "$TESTPLUG/main.lua" <<'PLUG'
+local Event = require("ui/event")
+local UIManager = require("ui/uimanager")
+local WidgetContainer = require("ui/widget/container/widgetcontainer")
+local Test = WidgetContainer:extend{ name = "zzscoretest" }
+local ctrl = os.getenv("SCORETK_SMOKE_CTRL")
+function Test:init()
+  self.poll = function()
+    for _, name in ipairs({ "suspend", "resume" }) do
+      local path = ctrl .. "/" .. name
+      local f = io.open(path, "r")
+      if f then
+        f:close()
+        os.remove(path)
+        UIManager:broadcastEvent(Event:new(name == "suspend" and "Suspend" or "Resume"))
+      end
+    end
+    UIManager:scheduleIn(0.2, self.poll)
+  end
+  UIManager:scheduleIn(0.2, self.poll)
+end
+return Test
+PLUG
 
 # On NE passe PAS par `nix run .#run-custom-plugins` / `make run` : l'étape
 # « Install plugins » fait `rm -rf plugins` puis recrée les liens, écrasant le
@@ -107,7 +147,7 @@ unset WAYLAND_DISPLAY
 setsid nice -n 19 ionice -c3 prlimit --as=3000000000 env PATH="$WPATH:$PATH" LC_MESSAGES=C SDL_VIDEODRIVER=x11 \
   EMULATE_READER_W=${SMOKE_W:-800} EMULATE_READER_H=${SMOKE_H:-1100} EMULATE_READER_DPI=160 \
   LD_LIBRARY_PATH="$SDL_LIB:${LD_LIBRARY_PATH:-}" \
-  SCORETK_ENGRAVE_SERVE="$SRV" \
+  SCORETK_ENGRAVE_SERVE="$SRV" SCORETK_SMOKE_CTRL="$CTRL" \
   sh -c 'cd "$1" && exec ./luajit reader.lua -d "$2"' sh "$EMU" "$HOME" >"$LOG" 2>&1 &
 EPID=$!
 
@@ -122,6 +162,23 @@ sleep 3
 if ! grep -q "refresh on logical rectangle" "$LOG"; then
   echo "ÉCHEC : l'émulateur n'a pas démarré (journal : $LOG)"; tail -15 "$LOG"; exit 2
 fi
+
+# Vrai si un serveur scoretk DESCEND DE NOTRE émulateur tourne encore.
+engine_running() {
+  for p in $(pgrep -f "$SRV" 2>/dev/null); do
+    cur=$p
+    i=0
+    while [ $i -lt 6 ]; do
+      ppid=$(ps -o ppid= -p "$cur" 2>/dev/null | tr -d ' ')
+      [ -z "$ppid" ] && break
+      [ "$ppid" = "$EPID" ] && return 0
+      [ "$ppid" = "1" ] && break
+      cur=$ppid
+      i=$((i+1))
+    done
+  done
+  return 1
+}
 
 for w in $(xdotool search --onlyvisible --name . 2>/dev/null); do xdotool windowmove $w 0 34; done
 sleep 2
@@ -155,6 +212,22 @@ run_step() {
   case "$1" in
     click) click "$2" "$3" ;;
     wait)  sleep "$2" ;;
+    suspend)
+      touch "$CTRL/suspend"; sleep 2
+      if engine_running; then
+        echo "ÉCHEC : moteur encore vivant pendant la veille" >&2
+        exit 1
+      fi
+      echo "OK : aucun moteur pendant la veille"
+      ;;
+    resume)
+      touch "$CTRL/resume"; sleep 4
+      if ! engine_running; then
+        echo "ÉCHEC : moteur absent après le réveil" >&2
+        exit 1
+      fi
+      echo "OK : moteur relancé après le réveil"
+      ;;
     shot)  import -window root "$OUT/$2.png" ;;
     key)   xdotool key "$2"; sleep 1 ;;
     *)     echo "étape inconnue : $*" >&2 ;;
