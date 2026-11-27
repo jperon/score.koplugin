@@ -1,0 +1,211 @@
+local ffi = require("ffi")
+local Blitbuffer = require("ffi/blitbuffer")
+local Device = require("device")
+local Font = require("ui/font")
+local Geom = require("ui/geometry")
+local GestureRange = require("ui/gesturerange")
+local InputContainer = require("ui/widget/container/inputcontainer")
+local RenderText = require("ui/rendertext")
+local UIManager = require("ui/uimanager")
+local Score_ffi = require("score_ffi")
+local _ = require("gettext")
+local Screen = Device.screen
+local max
+max = math.max
+local FULL_EVERY = 6
+local TOP_STRIP = 60
+local Viewer
+do
+  local _with_0 = InputContainer:extend({
+    name = "score_viewer",
+    modal = true,
+    covers_fullscreen = true
+  })
+  _with_0.init = function(self)
+    self.w = Screen:getWidth()
+    self.h = Screen:getHeight()
+    self.dimen = Geom:new({
+      x = 0,
+      y = 0,
+      w = self.w,
+      h = self.h
+    })
+    self.page = 0
+    self.turns = 0
+    self.pages = 0
+    self.error = nil
+    self.doc = nil
+    self.buffer = Blitbuffer.new(self.w, self.h, Blitbuffer.TYPE_BB8)
+    self.doc, self.error = Score_ffi.open(self.path, self.w, self.h)
+    if self.doc then
+      self.pages = max(0, Score_ffi.page_count(self.doc))
+      if self.pages == 0 then
+        self.error = _("No page in this score")
+      end
+    end
+    if self.error then
+      self.doc = nil
+    else
+      self:render_current()
+    end
+    self.refresh_mode = Device:hasKaleidoWfm() and "partial" or "ui"
+    if Device:hasKeys() then
+      self.key_events = {
+        ScoreClose = {
+          {
+            Device.input.group.Back
+          }
+        },
+        ScorePrev = {
+          {
+            Device.input.group.PgBack
+          }
+        },
+        ScoreNext = {
+          {
+            Device.input.group.PgFwd
+          }
+        }
+      }
+    end
+    if Device:isTouchDevice() then
+      local range = Geom:new({
+        x = 0,
+        y = 0,
+        w = self.w,
+        h = self.h
+      })
+      self.ges_events = {
+        Tap = {
+          GestureRange:new({
+            ges = "tap",
+            range = range
+          })
+        },
+        Swipe = {
+          GestureRange:new({
+            ges = "swipe",
+            range = range
+          })
+        }
+      }
+    end
+  end
+  _with_0.render_current = function(self)
+    if not (self.doc) then
+      return 
+    end
+    local ok, msg = Score_ffi.render(self.doc, self.page, ffi.cast("uint8_t*", self.buffer.data), self.w, self.h, self.buffer.stride)
+    if not (ok) then
+      self.error = msg
+    end
+  end
+  _with_0.turn = function(self, delta)
+    if not (self.doc and self.pages > 0) then
+      return false
+    end
+    local wanted = self.page + delta
+    if wanted < 0 or wanted >= self.pages then
+      return false
+    end
+    self.page = wanted
+    self:render_current()
+    self.turns = self.turns + 1
+    local mode
+    if self.turns % FULL_EVERY == 0 then
+      mode = "full"
+    else
+      mode = self.refresh_mode
+    end
+    UIManager:setDirty(self, mode)
+    return true
+  end
+  _with_0.draw_indicator = function(self, target, x, y)
+    local text = tostring(_("page")) .. " " .. tostring(self.page + 1) .. " / " .. tostring(self.pages)
+    local face = Font:getFace("smallinfofont")
+    local width = math.floor((RenderText:sizeUtf8Text(0, self.w, face, text, true)).x)
+    local left = x + self.w - width - 14
+    local top = y + self.h - face.size - 14
+    target:paintRect(left - 5, top - 3, width + 10, face.size + 8, Blitbuffer.COLOR_WHITE)
+    return RenderText:renderUtf8Text(target, left, top + face.size, face, text, true, false, Blitbuffer.COLOR_BLACK)
+  end
+  _with_0.draw_error = function(self, target, x, y)
+    local text = tostring(self.error):sub(1, 120)
+    local face = Font:getFace("smallinfofont")
+    target:paintRect(x + 10, y + 40, self.w - 20, 90, Blitbuffer.COLOR_WHITE)
+    return RenderText:renderUtf8Text(target, x + 20, y + 90, face, text, true, false, Blitbuffer.COLOR_BLACK)
+  end
+  _with_0.paintTo = function(self, target, x, y)
+    if x == nil then
+      x = 0
+    end
+    if y == nil then
+      y = 0
+    end
+    if self.error then
+      self:draw_error(target, x, y)
+      return 
+    end
+    if not (self.buffer) then
+      return 
+    end
+    target:blitFrom(self.buffer, x, y)
+    if self.pages > 0 then
+      return self:draw_indicator(target, x, y)
+    end
+  end
+  _with_0.onShow = function(self)
+    UIManager:setDirty(self, "full")
+    return true
+  end
+  _with_0.onClose = function(self)
+    UIManager:close(self)
+    return true
+  end
+  _with_0.onCloseWidget = function(self)
+    self.ges_events = { }
+    if self.buffer then
+      self.buffer:free()
+      self.buffer = nil
+    end
+    if self.doc then
+      Score_ffi.close(self.doc)
+    end
+    self.doc = nil
+    UIManager:setDirty(nil, "full")
+    collectgarbage()
+    return true
+  end
+  _with_0.onTap = function(self, _, g)
+    local pos = g.pos
+    local px = pos.x or pos[1]
+    local py = pos.y or pos[2]
+    if py < TOP_STRIP then
+      return self:onClose()
+    end
+    if px < self.w / 2 then
+      return self:turn(-1)
+    end
+    return self:turn(1)
+  end
+  _with_0.onSwipe = function(self, _, g)
+    local _exp_0 = g.direction
+    if "left" == _exp_0 then
+      self:turn(1)
+    elseif "right" == _exp_0 then
+      self:turn(-1)
+    end
+    return true
+  end
+  _with_0.onScoreClose = function(self)
+    return self:onClose()
+  end
+  _with_0.onScorePrev = function(self)
+    return self:turn(-1)
+  end
+  _with_0.onScoreNext = function(self)
+    return self:turn(1)
+  end
+  Viewer = _with_0
+end
+return Viewer
