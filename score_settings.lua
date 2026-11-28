@@ -155,7 +155,6 @@ M = {
       value_step = PART_STEP,
       value_hold_step = PART_STEP,
       default_value = DEFAULT,
-      default_text = _("Reset"),
       unit = "%",
       ok_text = _("Apply"),
       cancel_text = _("Close"),
