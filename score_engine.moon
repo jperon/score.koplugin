@@ -3,7 +3,8 @@
 -- All layout memory lives in the child and returns to the system when it
 -- exits. KOReader only keeps two pipe descriptors and one BB8 page buffer,
 -- sized to the engraved page (which may be taller than the screen).
--- Protocol: `version`, `open <w> <h> <path>`, `page <n>`, `close`, `quit`.
+-- Protocol: `version`, `set <key> <value>`, `open <w> <h> <path>`, `parts`,
+-- `page <n>`, `close`, `quit`.
 -- Replies are `ok …` / `err <message>`; a page reply (`ok <bytes> <H>`) is
 -- followed by exactly w*H raw grey bytes (0 = black), row by row, without
 -- padding. H is the full engraved page height, at least the screen height;
@@ -230,12 +231,22 @@ request = (command, timeout) ->
   parse_reply line
 
 -- Sizes applied to every subsequent open. `set` never changes the document
--- already open, so M.open sends both values first (including after a reopen
--- triggered by a dead or suspended engine).
+-- already open, so M.open sends them first (including after a reopen
+-- triggered by a dead or suspended engine). Part overrides are 0-based part
+-- indexes → percent (never 100, which means "default"): `set parts reset`
+-- clears the engine's copy, then one `set part` per entry restores ours.
 note_scale = 1.0
 text_scale = 1.0
+part_sizes = {}
 
 set_sizes = ->
+  ok, err = request "set parts reset", VERSION_TIMEOUT
+  return nil, err unless ok
+  indices = [index for index in pairs part_sizes]
+  table.sort indices
+  for index in *indices
+    ok, err = request "set part #{index} #{part_sizes[index]}", VERSION_TIMEOUT
+    return nil, err unless ok
   ok, err = request "set scale #{string.format '%.2f', note_scale}", VERSION_TIMEOUT
   return nil, err unless ok
   ok, err = request "set text #{string.format '%.2f', text_scale}", VERSION_TIMEOUT
@@ -295,6 +306,57 @@ M = {
   set_sizes: (scale, text) ->
     note_scale = scale
     text_scale = text
+
+  -- Part percentages (0-based index → percent) used by the next opens, e.g.
+  -- { [0] = 70 }. 100 removes the override; out-of-range values are dropped.
+  set_part_sizes: (sizes) ->
+    part_sizes = {}
+    for index, percent in pairs sizes or {}
+      index = tonumber index
+      percent = tonumber percent
+      continue unless index and percent
+      percent = math.floor percent
+      if percent >= 10 and percent <= 300 and percent ~= 100
+        part_sizes[index] = percent
+    true
+
+  -- Parts of the open score, in the engine's order: { { index:, name: }, … }.
+  -- `index` is the key of set_part_sizes. Requires an open document; a dead
+  -- engine is reopened first, which keeps the same document and sizes.
+  parts: ->
+    if down and last_path
+      pages, err = M.reopen!
+      return nil, err unless pages
+    ok, err = start!
+    return nil, err unless ok
+    ok, err = write_all write_fd, "parts\n"
+    unless ok
+      kill_and_reap!
+      return nil, err
+    deadline = now_ms! + VERSION_TIMEOUT
+    line, err = read_line deadline
+    unless line
+      kill_and_reap!
+      return nil, err
+    payload, err = parse_reply line
+    return nil, err unless payload
+    count = tonumber payload\match "^%s*(%d+)%s*$"
+    return nil, "unexpected parts reply: #{payload}" unless count
+
+    parts = {}
+    bad = nil
+    for _ = 1, count
+      row, err = read_line deadline
+      unless row
+        kill_and_reap!
+        return nil, err
+      index_text, name = row\match "^(%d+)\t(.*)$"
+      if index_text
+        table.insert parts, { index: tonumber(index_text), name: name }
+      else
+        bad = "unexpected part line: #{row}"
+    return nil, bad if bad
+    parts
 
   version: ->
     line, err = request "version", VERSION_TIMEOUT

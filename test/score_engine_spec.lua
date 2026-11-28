@@ -104,6 +104,44 @@ bb, page_h = Engine.page(0, width, height)
 assert(bb, "page after explicit reopen: " .. tostring(page_h))
 print("OK: explicit reopen restored page 0")
 free_page(bb)
+local multipart = "test/two_voices.abc"
+pages, err = Engine.open(multipart, width, height)
+assert(pages, "open " .. tostring(multipart) .. ": " .. tostring(err))
+local parts
+parts, err = Engine.parts()
+assert(parts, "parts: " .. tostring(err))
+assert(#parts >= 2, "expected at least two parts, got " .. tostring(#parts))
+local first = parts[1]
+assert(first and first.name and #first.name > 0, "first part has no name")
+assert(first.index == 0, "first part index " .. tostring(first.index) .. " ~= 0")
+print("OK: parts lists " .. tostring(#parts) .. " named parts (first: " .. tostring(first.name) .. ")")
+Engine.set_part_sizes({ })
+bb, page_h = Engine.page(0, width, height)
+assert(bb, "default page: " .. tostring(page_h))
+local base_dark = count_dark(bb, width, page_h)
+local base_page = ffi.string(ffi.cast("const char *", bb.data), width * page_h)
+free_page(bb)
+Engine.set_part_sizes({
+  [0] = 50
+})
+pages, err = Engine.open(multipart, width, height)
+assert(pages, "open with a 50 % part: " .. tostring(err))
+bb, page_h = Engine.page(0, width, height)
+assert(bb, "part-sized page: " .. tostring(page_h))
+local part_dark = count_dark(bb, width, page_h)
+assert(part_dark ~= base_dark, "part at 50 % left the page unchanged (" .. tostring(part_dark) .. " dark pixels)")
+print("OK: part at 50 % changed the page (" .. tostring(base_dark) .. " -> " .. tostring(part_dark) .. " dark pixels)")
+free_page(bb)
+Engine.set_part_sizes({ })
+pages, err = Engine.open(multipart, width, height)
+assert(pages, "reopen after clearing part sizes: " .. tostring(err))
+bb, page_h = Engine.page(0, width, height)
+assert(bb, "restored page: " .. tostring(page_h))
+assert(count_dark(bb, width, page_h) == base_dark, "clearing part sizes changed the dark pixel count")
+local restored_page = ffi.string(ffi.cast("const char *", bb.data), width * page_h)
+assert(restored_page == base_page, "clearing part sizes did not restore the exact page")
+print("OK: set_part_sizes {} restored the default page")
+free_page(bb)
 local read_file
 read_file = function(path)
   local handle = assert(io.open(path, "r"))
@@ -117,11 +155,21 @@ clear_file = function(path)
   return handle:close()
 end
 local assert_sized_opens
-assert_sized_opens = function(log, scale, text_scale)
+assert_sized_opens = function(log, scale, text_scale, part_lines)
+  part_lines = part_lines or { }
   local lines = { }
   for line in log:gmatch("[^\n]+") do
     table.insert(lines, line)
   end
+  local prefix = {
+    "set parts reset"
+  }
+  for _index_0 = 1, #part_lines do
+    local line = part_lines[_index_0]
+    table.insert(prefix, line)
+  end
+  table.insert(prefix, "set scale " .. tostring(string.format('%.2f', scale)))
+  table.insert(prefix, "set text " .. tostring(string.format('%.2f', text_scale)))
   local opens = 0
   for i, line in ipairs(lines) do
     local _continue_0 = false
@@ -131,12 +179,12 @@ assert_sized_opens = function(log, scale, text_scale)
         break
       end
       opens = opens + 1
-      assert(i > 2, "open #" .. tostring(opens) .. " has no preceding set commands")
-      local scale_line, text_line = lines[i - 2], lines[i - 1]
-      local expected_scale = "set scale " .. tostring(string.format('%.2f', scale))
-      local expected_text = "set text " .. tostring(string.format('%.2f', text_scale))
-      assert(scale_line == expected_scale, "open #" .. tostring(opens) .. " preceded by '" .. tostring(scale_line) .. "', expected '" .. tostring(expected_scale) .. "'")
-      assert(text_line == expected_text, "open #" .. tostring(opens) .. " preceded by '" .. tostring(text_line) .. "', expected '" .. tostring(expected_text) .. "'")
+      local base = i - #prefix
+      assert(base >= 1, "open #" .. tostring(opens) .. " has no preceding set commands")
+      for offset, want in ipairs(prefix) do
+        local got = lines[base + offset - 1]
+        assert(got == want, "open #" .. tostring(opens) .. " preceded by '" .. tostring(got) .. "', expected '" .. tostring(want) .. "'")
+      end
       _continue_0 = true
     until true
     if not _continue_0 then
@@ -173,8 +221,23 @@ assert(assert_sized_opens(read_file(log_path), 1.2, 0.8) == 1, "expected one siz
 print("OK: set scale/set text precede automatic reopen")
 free_page(bb)
 Engine.close()
+Engine.set_sizes(1.2, 0.8)
+Engine.set_part_sizes({
+  [0] = 60,
+  [1] = 200
+})
+clear_file(log_path)
+pages, err = Engine.open("samples/ode_to_joy.abc", width, height)
+assert(pages, "parts-sized open: " .. tostring(err))
+assert(assert_sized_opens(read_file(log_path), 1.2, 0.8, {
+  "set part 0 60",
+  "set part 1 200"
+}) == 1, "expected one parts-sized open")
+print("OK: set parts reset then set part precede open")
+Engine.close()
 assert(0 == C.setenv("SCORETK_ENGRAVE_SERVE", exe, 1), "cannot restore SCORETK_ENGRAVE_SERVE")
 Engine.set_sizes(1, 1)
+Engine.set_part_sizes({ })
 local fake_script
 fake_script = function(path, reply, bytes)
   handle = assert(io.open(path, "w"))

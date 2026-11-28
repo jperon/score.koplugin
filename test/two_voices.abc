@@ -1,0 +1,9 @@
+X:1
+T:Two voices
+M:4/4
+L:1/4
+K:C
+V:1 name="Upper"
+c d e f | g a b c' |]
+V:2 name="Lower"
+C, D, E, F, | G, A, B, C |]

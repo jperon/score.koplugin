@@ -291,9 +291,32 @@ request = function(command, timeout)
 end
 local note_scale = 1.0
 local text_scale = 1.0
+local part_sizes = { }
 local set_sizes
 set_sizes = function()
-  local ok, err = request("set scale " .. tostring(string.format('%.2f', note_scale)), VERSION_TIMEOUT)
+  local ok, err = request("set parts reset", VERSION_TIMEOUT)
+  if not (ok) then
+    return nil, err
+  end
+  local indices
+  do
+    local _accum_0 = { }
+    local _len_0 = 1
+    for index in pairs(part_sizes) do
+      _accum_0[_len_0] = index
+      _len_0 = _len_0 + 1
+    end
+    indices = _accum_0
+  end
+  table.sort(indices)
+  for _index_0 = 1, #indices do
+    local index = indices[_index_0]
+    ok, err = request("set part " .. tostring(index) .. " " .. tostring(part_sizes[index]), VERSION_TIMEOUT)
+    if not (ok) then
+      return nil, err
+    end
+  end
+  ok, err = request("set scale " .. tostring(string.format('%.2f', note_scale)), VERSION_TIMEOUT)
   if not (ok) then
     return nil, err
   end
@@ -371,6 +394,85 @@ M = {
   set_sizes = function(scale, text)
     note_scale = scale
     text_scale = text
+  end,
+  set_part_sizes = function(sizes)
+    part_sizes = { }
+    for index, percent in pairs(sizes or { }) do
+      local _continue_0 = false
+      repeat
+        index = tonumber(index)
+        percent = tonumber(percent)
+        if not (index and percent) then
+          _continue_0 = true
+          break
+        end
+        percent = math.floor(percent)
+        if percent >= 10 and percent <= 300 and percent ~= 100 then
+          part_sizes[index] = percent
+        end
+        _continue_0 = true
+      until true
+      if not _continue_0 then
+        break
+      end
+    end
+    return true
+  end,
+  parts = function()
+    if down and last_path then
+      local pages, err = M.reopen()
+      if not (pages) then
+        return nil, err
+      end
+    end
+    local ok, err = start()
+    if not (ok) then
+      return nil, err
+    end
+    ok, err = write_all(write_fd, "parts\n")
+    if not (ok) then
+      kill_and_reap()
+      return nil, err
+    end
+    local deadline = now_ms() + VERSION_TIMEOUT
+    local line
+    line, err = read_line(deadline)
+    if not (line) then
+      kill_and_reap()
+      return nil, err
+    end
+    local payload
+    payload, err = parse_reply(line)
+    if not (payload) then
+      return nil, err
+    end
+    local count = tonumber(payload:match("^%s*(%d+)%s*$"))
+    if not (count) then
+      return nil, "unexpected parts reply: " .. tostring(payload)
+    end
+    local parts = { }
+    local bad = nil
+    for _ = 1, count do
+      local row
+      row, err = read_line(deadline)
+      if not (row) then
+        kill_and_reap()
+        return nil, err
+      end
+      local index_text, name = row:match("^(%d+)\t(.*)$")
+      if index_text then
+        table.insert(parts, {
+          index = tonumber(index_text),
+          name = name
+        })
+      else
+        bad = "unexpected part line: " .. tostring(row)
+      end
+    end
+    if bad then
+      return nil, bad
+    end
+    return parts
   end,
   version = function()
     local line, err = request("version", VERSION_TIMEOUT)

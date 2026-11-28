@@ -116,6 +116,49 @@ assert bb, "page after explicit reopen: #{page_h}"
 print "OK: explicit reopen restored page 0"
 free_page bb
 
+-- Part sizes are per part, like set scale: they reach the next open, and
+-- `set_part_sizes {}` plus a reopen restores the default rendering exactly.
+multipart = "test/two_voices.abc"
+pages, err = Engine.open multipart, width, height
+assert pages, "open #{multipart}: #{err}"
+parts, err = Engine.parts!
+assert parts, "parts: #{err}"
+assert #parts >= 2, "expected at least two parts, got #{#parts}"
+first = parts[1]
+assert first and first.name and #first.name > 0, "first part has no name"
+assert first.index == 0, "first part index #{first.index} ~= 0"
+print "OK: parts lists #{#parts} named parts (first: #{first.name})"
+
+Engine.set_part_sizes {}
+bb, page_h = Engine.page 0, width, height
+assert bb, "default page: #{page_h}"
+base_dark = count_dark bb, width, page_h
+base_page = ffi.string ffi.cast("const char *", bb.data), width * page_h
+free_page bb
+
+Engine.set_part_sizes { [0]: 50 }
+pages, err = Engine.open multipart, width, height
+assert pages, "open with a 50 % part: #{err}"
+bb, page_h = Engine.page 0, width, height
+assert bb, "part-sized page: #{page_h}"
+part_dark = count_dark bb, width, page_h
+assert part_dark ~= base_dark,
+  "part at 50 % left the page unchanged (#{part_dark} dark pixels)"
+print "OK: part at 50 % changed the page (#{base_dark} -> #{part_dark} dark pixels)"
+free_page bb
+
+Engine.set_part_sizes {}
+pages, err = Engine.open multipart, width, height
+assert pages, "reopen after clearing part sizes: #{err}"
+bb, page_h = Engine.page 0, width, height
+assert bb, "restored page: #{page_h}"
+assert count_dark(bb, width, page_h) == base_dark,
+  "clearing part sizes changed the dark pixel count"
+restored_page = ffi.string ffi.cast("const char *", bb.data), width * page_h
+assert restored_page == base_page, "clearing part sizes did not restore the exact page"
+print "OK: set_part_sizes {} restored the default page"
+free_page bb
+
 read_file = (path) ->
   handle = assert io.open path, "r"
   text = handle\read "*a"
@@ -126,23 +169,28 @@ clear_file = (path) ->
   handle = assert io.open path, "w"
   handle\close!
 
--- Every `open` must be immediately preceded by `set scale` then `set text`.
-assert_sized_opens = (log, scale, text_scale) ->
+-- Every `open` must be immediately preceded by `set parts reset`, the part
+-- overrides, then `set scale` and `set text`.
+assert_sized_opens = (log, scale, text_scale, part_lines) ->
+  part_lines = part_lines or {}
   lines = {}
   for line in log\gmatch "[^\n]+"
     table.insert lines, line
+  prefix = { "set parts reset" }
+  for line in *part_lines
+    table.insert prefix, line
+  table.insert prefix, "set scale #{string.format '%.2f', scale}"
+  table.insert prefix, "set text #{string.format '%.2f', text_scale}"
   opens = 0
   for i, line in ipairs lines
     continue unless line\match "^open "
     opens += 1
-    assert i > 2, "open ##{opens} has no preceding set commands"
-    scale_line, text_line = lines[i - 2], lines[i - 1]
-    expected_scale = "set scale #{string.format '%.2f', scale}"
-    expected_text = "set text #{string.format '%.2f', text_scale}"
-    assert scale_line == expected_scale,
-      "open ##{opens} preceded by '#{scale_line}', expected '#{expected_scale}'"
-    assert text_line == expected_text,
-      "open ##{opens} preceded by '#{text_line}', expected '#{expected_text}'"
+    base = i - #prefix
+    assert base >= 1, "open ##{opens} has no preceding set commands"
+    for offset, want in ipairs prefix
+      got = lines[base + offset - 1]
+      assert got == want,
+        "open ##{opens} preceded by '#{got}', expected '#{want}'"
   opens
 
 -- Logging wrapper: checks the wire order around open, including the automatic
@@ -178,8 +226,19 @@ print "OK: set scale/set text precede automatic reopen"
 free_page bb
 
 Engine.close!
+Engine.set_sizes 1.2, 0.8
+Engine.set_part_sizes { [0]: 60, [1]: 200 }
+clear_file log_path
+pages, err = Engine.open "samples/ode_to_joy.abc", width, height
+assert pages, "parts-sized open: #{err}"
+assert assert_sized_opens(read_file(log_path), 1.2, 0.8,
+  { "set part 0 60", "set part 1 200" }) == 1, "expected one parts-sized open"
+print "OK: set parts reset then set part precede open"
+
+Engine.close!
 assert 0 == C.setenv("SCORETK_ENGRAVE_SERVE", exe, 1), "cannot restore SCORETK_ENGRAVE_SERVE"
 Engine.set_sizes 1, 1
+Engine.set_part_sizes {}
 
 -- Fake engines for the two `page` reply formats: width 16, screen height 10.
 -- They answer the whole protocol, so a short or extra read would desync the
