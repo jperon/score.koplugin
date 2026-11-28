@@ -351,8 +351,8 @@ Viewer = with InputContainer\extend
 
   .onSwipe = (_, g) =>
     switch g.direction
-      when "left" then @turn 1
-      when "right" then @turn(-1)
+      when "west" then @turn 1
+      when "east" then @turn(-1)
       when "north" then @scroll_by @scroll_step!
       when "south" then @scroll_by -@scroll_step!
     true

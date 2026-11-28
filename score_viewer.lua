@@ -447,9 +447,9 @@ do
   end
   _with_0.onSwipe = function(self, _, g)
     local _exp_0 = g.direction
-    if "left" == _exp_0 then
+    if "west" == _exp_0 then
       self:turn(1)
-    elseif "right" == _exp_0 then
+    elseif "east" == _exp_0 then
       self:turn(-1)
     elseif "north" == _exp_0 then
       self:scroll_by(self:scroll_step())
