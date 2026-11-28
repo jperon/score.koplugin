@@ -14,16 +14,25 @@ Formats lus : `.mscz`, `.mscx`, `.musicxml`, `.xml`, `.mxl`, `.mei`, `.abc`,
 ## Architecture
 
 Le plugin parle au serveur par deux tubes (stdin/stdout ; stderr reste dans le
-journal KOReader). Protocole en lignes UTF-8 : `version`, `open <w> <h> <chemin>`,
-`page <n>`, `close`, `quit`. Une réponse `page` (`ok <octets> <H>`) est suivie
-de exactement `w × H` octets bruts, lus directement dans `bb.data` (aucune
-chaîne Lua de plusieurs Mo) ; `H` est la hauteur gravée de la page, au moins
-celle de l'écran. L'ancienne réponse `ok <octets>` reste acceptée et vaut
-`H = h`. `SIGPIPE` est ignoré, les lectures ont un délai maximal (30 s pour
-`open`, 10 s pour `page`) et le fils est toujours récolé avec `waitpid`. Si un
-processus meurt (veille, tube cassé, timeout), `reopen` relance le serveur et
-rouvre le même fichier aux mêmes dimensions ; une requête `page` réessaie une
-fois automatiquement avant d'afficher une erreur.
+journal KOReader). Protocole en lignes UTF-8 : `version`, `set <clé> <valeur>`,
+`open <w> <h> <chemin>`, `parts`, `page <n>`, `close`, `quit`. Une réponse
+`page` (`ok <octets> <H>`) est suivie de exactement `w × H` octets bruts, lus
+directement dans `bb.data` (aucune chaîne Lua de plusieurs Mo) ; `H` est la
+hauteur gravée de la page, au moins celle de l'écran. L'ancienne réponse
+`ok <octets>` reste acceptée et vaut `H = h`. `SIGPIPE` est ignoré, les
+lectures ont un délai maximal (30 s pour `open`, 10 s pour `page`) et le fils
+est toujours récolé avec `waitpid`. Si un processus meurt (veille, tube cassé,
+timeout), `reopen` relance le serveur et rouvre le même fichier aux mêmes
+dimensions ; une requête `page` réessaie une fois automatiquement avant
+d'afficher une erreur.
+
+`set scale <f>` règle la taille des notes, `set text <f>` celle des textes,
+`set part <index> <pourcent>` celle d'une partie (10 à 300 % ; 100 retire la
+surcharge) et `set parts reset` les efface toutes. Comme `set scale`, ces
+valeurs ne changent pas le document déjà ouvert : elles s'appliquent à tout
+`open` suivant, ce qui les fait survivre à une veille ou à la mort du moteur.
+`parts` exige un document ouvert et répond `ok <n>` puis `n` lignes
+`<index>\t<nom>` (index 0-based, nom long sinon abrégé).
 
 ## Utilisation
 
@@ -33,6 +42,13 @@ suivante ; tap à gauche / swipe à droite : page précédente ; swipe vers le
 haut ou le bas : défilement vertical dans une page plus haute que l'écran
 (le décalage est conservé sur les pages suivantes) ; tap en haut ou touche
 Back : fermeture.
+
+L'icône de réglages (ou un appui long) ouvre la taille des notes et des
+textes, mémorisée globalement. Son bouton « Part sizes… » n'apparaît que sur
+une partition ouverte : il liste les parties du fichier (« nom — 70 % ») et
+permet de régler chacune de 10 à 300 %, ou de tout remettre à 100 %. Ces
+tailles sont enregistrées **par fichier** (chemin du score) et appliquées à
+chaque ouverture, y compris après une veille.
 
 À la mise en veille, le serveur est arrêté (la RAM est rendue) mais la dernière
 page reste affichée ; au réveil, le serveur est relancé, le fichier rouvert aux
