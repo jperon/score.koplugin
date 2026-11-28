@@ -91,16 +91,28 @@ Viewer = with InputContainer\extend
       @needs_restore = true
       @show_restore_error page_h
 
-  -- Visible top row: the wanted offset, clamped to this page's height. The
-  -- wanted value itself is left untouched, so a shorter page shows its end
-  -- and the next page resumes at the same offset.
+  -- Height reserved at the bottom of the screen for the page number and the
+  -- settings icon, so the last staff of a tall page never hides under them.
+  .footer_height = =>
+    size = max Screen\scaleBySize(ICON_SIZE), Font\getFace("smallinfofont").size
+    size + ICON_MARGIN
+
+  -- How far a page taller than the screen may scroll: its own overflow plus
+  -- the footer, so its last row can clear that footer.
+  .max_offset = =>
+    return 0 unless @buffer and @page_h and @page_h > @h
+    @page_h - @h + @footer_height!
+
+  -- Visible top row: the wanted offset, clamped to this page. The wanted
+  -- value itself is left untouched, so a shorter page shows its end and the
+  -- next page resumes at the same offset.
   .offset = =>
     return 0 unless @buffer and @page_h
-    min @wanted_offset, max(0, @page_h - @h)
+    min @wanted_offset, @max_offset!
 
   .scroll_by = (delta) =>
     return false unless @buffer and @page_h and @page_h > @h
-    @wanted_offset = max 0, min(@page_h - @h, @wanted_offset + delta)
+    @wanted_offset = max 0, min(@max_offset!, @wanted_offset + delta)
     UIManager\setDirty @, @refresh_mode
     true
 
@@ -248,9 +260,10 @@ Viewer = with InputContainer\extend
   .draw_scrollbar = (target, x, y) =>
     return unless @buffer and @page_h and @page_h > @h
     width = max 2, Screen\scaleBySize SCROLLBAR_WIDTH
+    total = @page_h + @footer_height!
     thumb_h = min @h, max Screen\scaleBySize(SCROLLBAR_MIN_THUMB),
-      math.floor(@h * @h / @page_h)
-    max_offset = @page_h - @h
+      math.floor(@h * @h / total)
+    max_offset = @max_offset!
     top = max_offset > 0 and math.floor((@h - thumb_h) * @offset! / max_offset) or 0
     left = x + @w - width
     target\paintRect left, y, width, @h, Blitbuffer.COLOR_WHITE
@@ -261,7 +274,13 @@ Viewer = with InputContainer\extend
       @draw_error target, x, y
       return
     return unless @buffer
-    target\blitFrom @buffer, x, y, 0, @offset!, @w, @h
+    offset = @offset!
+    -- Never read past the page buffer: below it, paint white.
+    visible_h = min @h, max(0, @page_h - offset)
+    if visible_h > 0
+      target\blitFrom @buffer, x, y, 0, offset, @w, visible_h
+    if visible_h < @h
+      target\paintRect x, y + visible_h, @w, @h - visible_h, Blitbuffer.COLOR_WHITE
     @draw_scrollbar target, x, y
     @draw_indicator target, x, y if @pages > 0
 

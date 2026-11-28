@@ -128,17 +128,27 @@ do
       return self:show_restore_error(page_h)
     end
   end
+  _with_0.footer_height = function(self)
+    local size = max(Screen:scaleBySize(ICON_SIZE), Font:getFace("smallinfofont").size)
+    return size + ICON_MARGIN
+  end
+  _with_0.max_offset = function(self)
+    if not (self.buffer and self.page_h and self.page_h > self.h) then
+      return 0
+    end
+    return self.page_h - self.h + self:footer_height()
+  end
   _with_0.offset = function(self)
     if not (self.buffer and self.page_h) then
       return 0
     end
-    return min(self.wanted_offset, max(0, self.page_h - self.h))
+    return min(self.wanted_offset, self:max_offset())
   end
   _with_0.scroll_by = function(self, delta)
     if not (self.buffer and self.page_h and self.page_h > self.h) then
       return false
     end
-    self.wanted_offset = max(0, min(self.page_h - self.h, self.wanted_offset + delta))
+    self.wanted_offset = max(0, min(self:max_offset(), self.wanted_offset + delta))
     UIManager:setDirty(self, self.refresh_mode)
     return true
   end
@@ -320,8 +330,9 @@ do
       return 
     end
     local width = max(2, Screen:scaleBySize(SCROLLBAR_WIDTH))
-    local thumb_h = min(self.h, max(Screen:scaleBySize(SCROLLBAR_MIN_THUMB), math.floor(self.h * self.h / self.page_h)))
-    local max_offset = self.page_h - self.h
+    local total = self.page_h + self:footer_height()
+    local thumb_h = min(self.h, max(Screen:scaleBySize(SCROLLBAR_MIN_THUMB), math.floor(self.h * self.h / total)))
+    local max_offset = self:max_offset()
     local top = max_offset > 0 and math.floor((self.h - thumb_h) * self:offset() / max_offset) or 0
     local left = x + self.w - width
     target:paintRect(left, y, width, self.h, Blitbuffer.COLOR_WHITE)
@@ -341,7 +352,14 @@ do
     if not (self.buffer) then
       return 
     end
-    target:blitFrom(self.buffer, x, y, 0, self:offset(), self.w, self.h)
+    local offset = self:offset()
+    local visible_h = min(self.h, max(0, self.page_h - offset))
+    if visible_h > 0 then
+      target:blitFrom(self.buffer, x, y, 0, offset, self.w, visible_h)
+    end
+    if visible_h < self.h then
+      target:paintRect(x, y + visible_h, self.w, self.h - visible_h, Blitbuffer.COLOR_WHITE)
+    end
     self:draw_scrollbar(target, x, y)
     if self.pages > 0 then
       return self:draw_indicator(target, x, y)
