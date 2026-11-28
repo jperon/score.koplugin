@@ -9,6 +9,7 @@ Device = require "device"
 Font = require "ui/font"
 Geom = require "ui/geometry"
 GestureRange = require "ui/gesturerange"
+IconWidget = require "ui/widget/iconwidget"
 InfoMessage = require "ui/widget/infomessage"
 InputContainer = require "ui/widget/container/inputcontainer"
 RenderText = require "ui/rendertext"
@@ -21,8 +22,11 @@ Screen = Device.screen
 
 import max, min from math
 
-FULL_EVERY = 6       -- one flashing refresh every six page turns
 TOP_STRIP = 60       -- tap there to close
+ICON_SIZE = 32       -- settings icon, in device-independent pixels
+ICON_NAME = "appbar.settings"
+ICON_MARGIN = 14
+ICON_TAP_FACTOR = 1.5 -- tap zone is 1.5x the icon, centred on it
 
 Viewer = with InputContainer\extend
   name: "score_viewer"
@@ -36,7 +40,6 @@ Viewer = with InputContainer\extend
     @h = @open_h
     @dimen = Geom\new x: 0, y: 0, w: @w, h: @h
     @page = 0
-    @turns = 0
     @pages = 0
     @error = nil
     @suspended = false
@@ -46,7 +49,7 @@ Viewer = with InputContainer\extend
 
     @note_scale = Settings.get Settings.NOTE_KEY
     @text_scale = Settings.get Settings.TEXT_KEY
-    Score_engine.set_sizes @note_scale / 100, @text_scale / 100
+    Score_engine.set_sizes Settings.note_factor!, Settings.text_factor!
 
     pages, err = Score_engine.open @path, @w, @h
     if pages
@@ -102,7 +105,7 @@ Viewer = with InputContainer\extend
   -- Size changes apply to the next open: reopen the score, clamp the page and
   -- repaint. A failed open leaves the viewer in its retryable error state.
   .apply_sizes = =>
-    Score_engine.set_sizes @note_scale / 100, @text_scale / 100
+    Score_engine.set_sizes @note_scale / 100 * Settings.BASE_NOTE_SCALE, @text_scale / 100
     pages, err = Score_engine.open @path, @open_w, @open_h
     unless pages
       @error = err or _("Cannot open this score")
@@ -118,7 +121,8 @@ Viewer = with InputContainer\extend
   .change_size = (kind, delta) =>
     key = kind == "note" and Settings.NOTE_KEY or Settings.TEXT_KEY
     current = kind == "note" and @note_scale or @text_scale
-    value = max Settings.MIN, min Settings.MAX, current + delta
+    lo, hi = Settings.bounds key
+    value = max lo, min hi, current + delta
     return true if value == current
     if kind == "note"
       @note_scale = value
@@ -167,20 +171,45 @@ Viewer = with InputContainer\extend
     return false if wanted < 0 or wanted >= @pages
     @page = wanted
     @render_current!
-    @turns = @turns + 1
-    mode = if @turns % FULL_EVERY == 0 then "full" else @refresh_mode
-    UIManager\setDirty @, mode
+    UIManager\setDirty @, @refresh_mode
     true
 
+  .get_settings_icon = =>
+    unless @settings_icon
+      @settings_icon = IconWidget\new
+        icon: ICON_NAME
+        width: Screen\scaleBySize ICON_SIZE
+        height: Screen\scaleBySize ICON_SIZE
+    @settings_icon
+
+  -- Icon size and position, shared by paintTo and the tap hit test.
+  .icon_dimen = =>
+    size = Screen\scaleBySize ICON_SIZE
+    Geom\new
+      x: @w - size - ICON_MARGIN
+      y: @h - size - ICON_MARGIN
+      w: size
+      h: size
+
   .draw_indicator = (target, x, y) =>
-    text = "#{_("page")} #{@page + 1} / #{@pages}"
+    text = "#{@page + 1} / #{@pages}"
     face = Font\getFace "smallinfofont"
     width = math.floor (RenderText\sizeUtf8Text 0, @w, face, text, true).x
-    left = x + @w - width - 14
-    top = y + @h - face.size - 14
+    left = x + ICON_MARGIN
+    top = y + @h - face.size - ICON_MARGIN
     target\paintRect left - 5, top - 3, width + 10, face.size + 8, Blitbuffer.COLOR_WHITE
     RenderText\renderUtf8Text target, left, top + face.size, face, text,
       true, false, Blitbuffer.COLOR_BLACK
+    icon = @get_settings_icon!
+    dimen = @icon_dimen!
+    icon\paintTo target, x + dimen.x, y + dimen.y
+
+  .in_icon_zone = (px, py) =>
+    dimen = @icon_dimen!
+    half = dimen.w * ICON_TAP_FACTOR / 2
+    cx = dimen.x + dimen.w / 2
+    cy = dimen.y + dimen.h / 2
+    math.abs(px - cx) <= half and math.abs(py - cy) <= half
 
   .draw_error = (target, x, y) =>
     text = tostring(@error)\sub(1, 120)
@@ -242,6 +271,9 @@ Viewer = with InputContainer\extend
     if @buffer
       @buffer\free!
       @buffer = nil
+    if @settings_icon
+      @settings_icon\free!
+      @settings_icon = nil
     Score_engine.close!
     UIManager\setDirty nil, "full"
     collectgarbage!
@@ -252,6 +284,9 @@ Viewer = with InputContainer\extend
     pos = g.pos
     px = pos.x or pos[1]
     py = pos.y or pos[2]
+    if @pages > 0 and @in_icon_zone px, py
+      @show_size_dialog!
+      return true
     return @onClose! if py < TOP_STRIP
     return @turn(-1) if px < @w / 2
     @turn 1

@@ -4,6 +4,7 @@ local Device = require("device")
 local Font = require("ui/font")
 local Geom = require("ui/geometry")
 local GestureRange = require("ui/gesturerange")
+local IconWidget = require("ui/widget/iconwidget")
 local InfoMessage = require("ui/widget/infomessage")
 local InputContainer = require("ui/widget/container/inputcontainer")
 local RenderText = require("ui/rendertext")
@@ -17,8 +18,11 @@ do
   local _obj_0 = math
   max, min = _obj_0.max, _obj_0.min
 end
-local FULL_EVERY = 6
 local TOP_STRIP = 60
+local ICON_SIZE = 32
+local ICON_NAME = "appbar.settings"
+local ICON_MARGIN = 14
+local ICON_TAP_FACTOR = 1.5
 local Viewer
 do
   local _with_0 = InputContainer:extend({
@@ -38,7 +42,6 @@ do
       h = self.h
     })
     self.page = 0
-    self.turns = 0
     self.pages = 0
     self.error = nil
     self.suspended = false
@@ -47,7 +50,7 @@ do
     self.buffer = Blitbuffer.new(self.w, self.h, Blitbuffer.TYPE_BB8)
     self.note_scale = Settings.get(Settings.NOTE_KEY)
     self.text_scale = Settings.get(Settings.TEXT_KEY)
-    Score_engine.set_sizes(self.note_scale / 100, self.text_scale / 100)
+    Score_engine.set_sizes(Settings.note_factor(), Settings.text_factor())
     local pages, err = Score_engine.open(self.path, self.w, self.h)
     if pages then
       self.pages = pages
@@ -139,7 +142,7 @@ do
     return true
   end
   _with_0.apply_sizes = function(self)
-    Score_engine.set_sizes(self.note_scale / 100, self.text_scale / 100)
+    Score_engine.set_sizes(self.note_scale / 100 * Settings.BASE_NOTE_SCALE, self.text_scale / 100)
     local pages, err = Score_engine.open(self.path, self.open_w, self.open_h)
     if not (pages) then
       self.error = err or _("Cannot open this score")
@@ -156,7 +159,8 @@ do
   _with_0.change_size = function(self, kind, delta)
     local key = kind == "note" and Settings.NOTE_KEY or Settings.TEXT_KEY
     local current = kind == "note" and self.note_scale or self.text_scale
-    local value = max(Settings.MIN, min(Settings.MAX, current + delta))
+    local lo, hi = Settings.bounds(key)
+    local value = max(lo, min(hi, current + delta))
     if value == current then
       return true
     end
@@ -238,24 +242,46 @@ do
     end
     self.page = wanted
     self:render_current()
-    self.turns = self.turns + 1
-    local mode
-    if self.turns % FULL_EVERY == 0 then
-      mode = "full"
-    else
-      mode = self.refresh_mode
-    end
-    UIManager:setDirty(self, mode)
+    UIManager:setDirty(self, self.refresh_mode)
     return true
   end
+  _with_0.get_settings_icon = function(self)
+    if not (self.settings_icon) then
+      self.settings_icon = IconWidget:new({
+        icon = ICON_NAME,
+        width = Screen:scaleBySize(ICON_SIZE),
+        height = Screen:scaleBySize(ICON_SIZE)
+      })
+    end
+    return self.settings_icon
+  end
+  _with_0.icon_dimen = function(self)
+    local size = Screen:scaleBySize(ICON_SIZE)
+    return Geom:new({
+      x = self.w - size - ICON_MARGIN,
+      y = self.h - size - ICON_MARGIN,
+      w = size,
+      h = size
+    })
+  end
   _with_0.draw_indicator = function(self, target, x, y)
-    local text = tostring(_("page")) .. " " .. tostring(self.page + 1) .. " / " .. tostring(self.pages)
+    local text = tostring(self.page + 1) .. " / " .. tostring(self.pages)
     local face = Font:getFace("smallinfofont")
     local width = math.floor((RenderText:sizeUtf8Text(0, self.w, face, text, true)).x)
-    local left = x + self.w - width - 14
-    local top = y + self.h - face.size - 14
+    local left = x + ICON_MARGIN
+    local top = y + self.h - face.size - ICON_MARGIN
     target:paintRect(left - 5, top - 3, width + 10, face.size + 8, Blitbuffer.COLOR_WHITE)
-    return RenderText:renderUtf8Text(target, left, top + face.size, face, text, true, false, Blitbuffer.COLOR_BLACK)
+    RenderText:renderUtf8Text(target, left, top + face.size, face, text, true, false, Blitbuffer.COLOR_BLACK)
+    local icon = self:get_settings_icon()
+    local dimen = self:icon_dimen()
+    return icon:paintTo(target, x + dimen.x, y + dimen.y)
+  end
+  _with_0.in_icon_zone = function(self, px, py)
+    local dimen = self:icon_dimen()
+    local half = dimen.w * ICON_TAP_FACTOR / 2
+    local cx = dimen.x + dimen.w / 2
+    local cy = dimen.y + dimen.h / 2
+    return math.abs(px - cx) <= half and math.abs(py - cy) <= half
   end
   _with_0.draw_error = function(self, target, x, y)
     local text = tostring(self.error):sub(1, 120)
@@ -334,6 +360,10 @@ do
       self.buffer:free()
       self.buffer = nil
     end
+    if self.settings_icon then
+      self.settings_icon:free()
+      self.settings_icon = nil
+    end
     Score_engine.close()
     UIManager:setDirty(nil, "full")
     collectgarbage()
@@ -346,6 +376,10 @@ do
     local pos = g.pos
     local px = pos.x or pos[1]
     local py = pos.y or pos[2]
+    if self.pages > 0 and self:in_icon_zone(px, py) then
+      self:show_size_dialog()
+      return true
+    end
     if py < TOP_STRIP then
       return self:onClose()
     end
