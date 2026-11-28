@@ -258,6 +258,20 @@ request = function(command, timeout)
   end
   return parse_reply(line)
 end
+local note_scale = 1.0
+local text_scale = 1.0
+local set_sizes
+set_sizes = function()
+  local ok, err = request("set scale " .. tostring(string.format('%.2f', note_scale)), VERSION_TIMEOUT)
+  if not (ok) then
+    return nil, err
+  end
+  ok, err = request("set text " .. tostring(string.format('%.2f', text_scale)), VERSION_TIMEOUT)
+  if not (ok) then
+    return nil, err
+  end
+  return true
+end
 local page_once
 page_once = function(n, bb, width, height)
   local ok, err = start()
@@ -313,6 +327,10 @@ M = {
   is_down = function()
     return down
   end,
+  set_sizes = function(scale, text)
+    note_scale = scale
+    text_scale = text
+  end,
   version = function()
     local line, err = request("version", VERSION_TIMEOUT)
     if not (line) then
@@ -321,7 +339,12 @@ M = {
     return line
   end,
   open = function(path, width, height)
-    local line, err = request("open " .. tostring(width) .. " " .. tostring(height) .. " " .. tostring(path), OPEN_TIMEOUT)
+    local ok, err = set_sizes()
+    if not (ok) then
+      return nil, err
+    end
+    local line
+    line, err = request("open " .. tostring(width) .. " " .. tostring(height) .. " " .. tostring(path), OPEN_TIMEOUT)
     if not (line) then
       return nil, err
     end

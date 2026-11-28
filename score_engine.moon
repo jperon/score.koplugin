@@ -201,6 +201,19 @@ request = (command, timeout) ->
     return nil, err
   parse_reply line
 
+-- Sizes applied to every subsequent open. `set` never changes the document
+-- already open, so M.open sends both values first (including after a reopen
+-- triggered by a dead or suspended engine).
+note_scale = 1.0
+text_scale = 1.0
+
+set_sizes = ->
+  ok, err = request "set scale #{string.format '%.2f', note_scale}", VERSION_TIMEOUT
+  return nil, err unless ok
+  ok, err = request "set text #{string.format '%.2f', text_scale}", VERSION_TIMEOUT
+  return nil, err unless ok
+  true
+
 -- One page attempt; transport failures mark the engine down, protocol errors
 -- (e.g. an out-of-range page) do not.
 page_once = (n, bb, width, height) ->
@@ -242,12 +255,19 @@ M = {
   pid: -> pid
   is_down: -> down
 
+  -- Multipliers used by the next open, in [0.5, 3.0] (the engine enforces it).
+  set_sizes: (scale, text) ->
+    note_scale = scale
+    text_scale = text
+
   version: ->
     line, err = request "version", VERSION_TIMEOUT
     return nil, err unless line
     line
 
   open: (path, width, height) ->
+    ok, err = set_sizes!
+    return nil, err unless ok
     line, err = request "open #{width} #{height} #{path}", OPEN_TIMEOUT
     return nil, err unless line
     pages = tonumber line\match "^(%d+)$"
