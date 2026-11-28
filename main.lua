@@ -101,18 +101,6 @@ do
           end
         },
         {
-          text = _("Example: Ode to Joy (ABC)"),
-          callback = function()
-            return self:open_score(tostring(self.path) .. "/samples/ode_to_joy.abc")
-          end
-        },
-        {
-          text = _("Example: MusicXML"),
-          callback = function()
-            return self:open_score(tostring(self.path) .. "/samples/test_breaks_page.musicxml")
-          end
-        },
-        {
           text = _("Note and text size"),
           callback = function()
             return self:show_size_dialog()

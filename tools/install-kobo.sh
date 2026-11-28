@@ -47,15 +47,13 @@ case "${DEST}/" in
 esac
 
 echo "== deploying to ${DEST}"
-mkdir -p "${DEST}/bin" "${DEST}/samples"
+mkdir -p "${DEST}/bin"
 cp -f "${PLUGIN_DIR}"/*.lua "${DEST}/"
-cp -R "${PLUGIN_DIR}/samples/." "${DEST}/samples/"
 cp -f "${SRC_SERVER}" "${DEST}/bin/scoretk-engrave-serve"
 chmod 755 "${DEST}/bin/scoretk-engrave-serve"
 
 # Re-check the produced tree: a truncated copy must not reach the device.
 for file in main.lua score_engine.lua score_viewer.lua _meta.lua \
-            samples/ode_to_joy.abc samples/test_breaks_page.musicxml \
             bin/scoretk-engrave-serve; do
     if [ ! -s "${DEST}/${file}" ]; then
         echo "ERROR: deployment is incomplete: ${DEST}/${file} missing or empty" >&2

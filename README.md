@@ -56,10 +56,6 @@ mêmes dimensions et la même page redessinée après un court `scheduleIn`. Si 
 reprise échoue, un message s'affiche et un tap relance la tentative, la vue
 restant ouverte.
 
-Échantillons : `samples/ode_to_joy.abc` et `samples/test_breaks_page.musicxml`
-(tiré du corpus scoretk, dérivé de sources MuseScore sous GPL-3.0 ; voir
-`NOTICE` et `tests/corpus/SOURCES.md` dans scoretk).
-
 ## Installation et construction
 
 Copier le plugin dans `koreader/plugins/score.koplugin/` et placer l'exécutable
@@ -87,6 +83,11 @@ KOReader charge les `.lua`. Tests :
 SCORETK_ENGRAVE_SERVE=/chemin/scoretk-engrave-serve luajit test/score_engine_spec.lua
 test/smoke_emulateur.sh          # émulateur KOReader sous Xvfb uniquement
 ```
+
+Les partitions de `samples/` ne servent qu'aux tests (`score_engine_spec.lua`
+les grave) et ne sont pas installées sur la liseuse ; `test_breaks_page.musicxml`
+vient du corpus scoretk, dérivé de sources MuseScore sous GPL-3.0 (voir
+`NOTICE` et `tests/corpus/SOURCES.md` dans scoretk).
 
 ## Limites
 

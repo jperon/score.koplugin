@@ -88,8 +88,6 @@ Score = with WidgetContainer\extend
       sorting_hint: "more_tools"
       sub_item_table: {
         {text: _("Open a score file…"), callback: -> @choose_file!}
-        {text: _("Example: Ode to Joy (ABC)"), callback: -> @open_score "#{@path}/samples/ode_to_joy.abc"}
-        {text: _("Example: MusicXML"), callback: -> @open_score "#{@path}/samples/test_breaks_page.musicxml"}
         {
           text: _("Note and text size")
           callback: -> @show_size_dialog!
