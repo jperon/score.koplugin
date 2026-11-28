@@ -1,7 +1,9 @@
 -- Full-screen scoretk viewer: one engraved page at a time in a single BB8.
 --
 -- No SVG, no PNG, no page cache: the engraving subprocess writes straight
--- into the reusable blitbuffer, which is blitted to the screen by paintTo.
+-- into a page buffer owned by the viewer, which may be taller than the
+-- screen. A vertical swipe scrolls within the page; the wanted offset is
+-- kept across page turns and suspend/resume.
 
 Blitbuffer = require "ffi/blitbuffer"
 ButtonDialog = require "ui/widget/buttondialog"
@@ -27,6 +29,8 @@ ICON_SIZE = 32       -- settings icon, in device-independent pixels
 ICON_NAME = "appbar.settings"
 ICON_MARGIN = 14
 ICON_TAP_FACTOR = 1.5 -- tap zone is 1.5x the icon, centred on it
+SCROLLBAR_WIDTH = 3
+SCROLLBAR_MIN_THUMB = 30
 
 Viewer = with InputContainer\extend
   name: "score_viewer"
@@ -41,11 +45,13 @@ Viewer = with InputContainer\extend
     @dimen = Geom\new x: 0, y: 0, w: @w, h: @h
     @page = 0
     @pages = 0
+    @page_h = 0
+    @wanted_offset = 0
     @error = nil
     @suspended = false
     @needs_restore = false
     @restore_task = nil
-    @buffer = Blitbuffer.new @w, @h, Blitbuffer.TYPE_BB8
+    @buffer = nil
 
     @note_scale = Settings.get Settings.NOTE_KEY
     @text_scale = Settings.get Settings.TEXT_KEY
@@ -71,15 +77,34 @@ Viewer = with InputContainer\extend
         Swipe: {GestureRange\new ges: "swipe", range: range}
         Hold: {GestureRange\new ges: "hold", range: range}
 
-  -- The buffer is reused: each page reply is read straight into bb.data.
+  -- The engine allocates a width × H page buffer; the previous one is freed
+  -- only once the new page has been read, so a failure keeps the old page.
   .render_current = =>
     return if @suspended
-    ok, msg = Score_engine.page @page, @buffer, @w, @h
-    if ok
+    bb, page_h = Score_engine.page @page, @w, @h
+    if bb
+      @buffer\free! if @buffer
+      @buffer = bb
+      @page_h = page_h
       @needs_restore = false
     else
       @needs_restore = true
-      @show_restore_error msg
+      @show_restore_error page_h
+
+  -- Visible top row: the wanted offset, clamped to this page's height. The
+  -- wanted value itself is left untouched, so a shorter page shows its end
+  -- and the next page resumes at the same offset.
+  .offset = =>
+    return 0 unless @buffer and @page_h
+    min @wanted_offset, max(0, @page_h - @h)
+
+  .scroll_by = (delta) =>
+    return false unless @buffer and @page_h and @page_h > @h
+    @wanted_offset = max 0, min(@page_h - @h, @wanted_offset + delta)
+    UIManager\setDirty @, @refresh_mode
+    true
+
+  .scroll_step = => math.floor(@h * 3 / 4)
 
   .show_restore_error = (msg) =>
     UIManager\show InfoMessage\new
@@ -218,12 +243,26 @@ Viewer = with InputContainer\extend
     RenderText\renderUtf8Text target, x + 20, y + 90, face, text,
       true, false, Blitbuffer.COLOR_BLACK
 
+  -- Thin thumb on the far right edge, clear of the settings icon (which ends
+  -- at @w - ICON_MARGIN) and of the page number in the bottom-left corner.
+  .draw_scrollbar = (target, x, y) =>
+    return unless @buffer and @page_h and @page_h > @h
+    width = max 2, Screen\scaleBySize SCROLLBAR_WIDTH
+    thumb_h = min @h, max Screen\scaleBySize(SCROLLBAR_MIN_THUMB),
+      math.floor(@h * @h / @page_h)
+    max_offset = @page_h - @h
+    top = max_offset > 0 and math.floor((@h - thumb_h) * @offset! / max_offset) or 0
+    left = x + @w - width
+    target\paintRect left, y, width, @h, Blitbuffer.COLOR_WHITE
+    target\paintRect left, y + top, width, thumb_h, Blitbuffer.COLOR_BLACK
+
   .paintTo = (target, x=0, y=0) =>
     if @error
       @draw_error target, x, y
       return
     return unless @buffer
-    target\blitFrom @buffer, x, y
+    target\blitFrom @buffer, x, y, 0, @offset!, @w, @h
+    @draw_scrollbar target, x, y
     @draw_indicator target, x, y if @pages > 0
 
   .onShow = =>
@@ -295,6 +334,8 @@ Viewer = with InputContainer\extend
     switch g.direction
       when "left" then @turn 1
       when "right" then @turn(-1)
+      when "north" then @scroll_by @scroll_step!
+      when "south" then @scroll_by -@scroll_step!
     true
 
   .onHold = =>

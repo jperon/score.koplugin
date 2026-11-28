@@ -23,6 +23,8 @@ local ICON_SIZE = 32
 local ICON_NAME = "appbar.settings"
 local ICON_MARGIN = 14
 local ICON_TAP_FACTOR = 1.5
+local SCROLLBAR_WIDTH = 3
+local SCROLLBAR_MIN_THUMB = 30
 local Viewer
 do
   local _with_0 = InputContainer:extend({
@@ -43,11 +45,13 @@ do
     })
     self.page = 0
     self.pages = 0
+    self.page_h = 0
+    self.wanted_offset = 0
     self.error = nil
     self.suspended = false
     self.needs_restore = false
     self.restore_task = nil
-    self.buffer = Blitbuffer.new(self.w, self.h, Blitbuffer.TYPE_BB8)
+    self.buffer = nil
     self.note_scale = Settings.get(Settings.NOTE_KEY)
     self.text_scale = Settings.get(Settings.TEXT_KEY)
     Score_engine.set_sizes(Settings.note_factor(), Settings.text_factor())
@@ -111,13 +115,35 @@ do
     if self.suspended then
       return 
     end
-    local ok, msg = Score_engine.page(self.page, self.buffer, self.w, self.h)
-    if ok then
+    local bb, page_h = Score_engine.page(self.page, self.w, self.h)
+    if bb then
+      if self.buffer then
+        self.buffer:free()
+      end
+      self.buffer = bb
+      self.page_h = page_h
       self.needs_restore = false
     else
       self.needs_restore = true
-      return self:show_restore_error(msg)
+      return self:show_restore_error(page_h)
     end
+  end
+  _with_0.offset = function(self)
+    if not (self.buffer and self.page_h) then
+      return 0
+    end
+    return min(self.wanted_offset, max(0, self.page_h - self.h))
+  end
+  _with_0.scroll_by = function(self, delta)
+    if not (self.buffer and self.page_h and self.page_h > self.h) then
+      return false
+    end
+    self.wanted_offset = max(0, min(self.page_h - self.h, self.wanted_offset + delta))
+    UIManager:setDirty(self, self.refresh_mode)
+    return true
+  end
+  _with_0.scroll_step = function(self)
+    return math.floor(self.h * 3 / 4)
   end
   _with_0.show_restore_error = function(self, msg)
     return UIManager:show(InfoMessage:new({
@@ -289,6 +315,18 @@ do
     target:paintRect(x + 10, y + 40, self.w - 20, 90, Blitbuffer.COLOR_WHITE)
     return RenderText:renderUtf8Text(target, x + 20, y + 90, face, text, true, false, Blitbuffer.COLOR_BLACK)
   end
+  _with_0.draw_scrollbar = function(self, target, x, y)
+    if not (self.buffer and self.page_h and self.page_h > self.h) then
+      return 
+    end
+    local width = max(2, Screen:scaleBySize(SCROLLBAR_WIDTH))
+    local thumb_h = min(self.h, max(Screen:scaleBySize(SCROLLBAR_MIN_THUMB), math.floor(self.h * self.h / self.page_h)))
+    local max_offset = self.page_h - self.h
+    local top = max_offset > 0 and math.floor((self.h - thumb_h) * self:offset() / max_offset) or 0
+    local left = x + self.w - width
+    target:paintRect(left, y, width, self.h, Blitbuffer.COLOR_WHITE)
+    return target:paintRect(left, y + top, width, thumb_h, Blitbuffer.COLOR_BLACK)
+  end
   _with_0.paintTo = function(self, target, x, y)
     if x == nil then
       x = 0
@@ -303,7 +341,8 @@ do
     if not (self.buffer) then
       return 
     end
-    target:blitFrom(self.buffer, x, y)
+    target:blitFrom(self.buffer, x, y, 0, self:offset(), self.w, self.h)
+    self:draw_scrollbar(target, x, y)
     if self.pages > 0 then
       return self:draw_indicator(target, x, y)
     end
@@ -394,6 +433,10 @@ do
       self:turn(1)
     elseif "right" == _exp_0 then
       self:turn(-1)
+    elseif "north" == _exp_0 then
+      self:scroll_by(self:scroll_step())
+    elseif "south" == _exp_0 then
+      self:scroll_by(-self:scroll_step())
     end
     return true
   end
