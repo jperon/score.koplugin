@@ -25,7 +25,7 @@ is_supported = function(path)
   if not (path) then
     return false
   end
-  local suffix = util:getFileNameSuffix(path):lower()
+  local suffix = util.getFileNameSuffix(path):lower()
   return EXTENSIONS[suffix] == true
 end
 local Score

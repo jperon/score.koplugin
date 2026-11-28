@@ -29,7 +29,7 @@ EXTENSIONS = {
 
 is_supported = (path) ->
   return false unless path
-  suffix = util\getFileNameSuffix(path)\lower!
+  suffix = util.getFileNameSuffix(path)\lower!
   EXTENSIONS[suffix] == true
 
 Score = with WidgetContainer\extend
