@@ -4,6 +4,7 @@
 -- into the reusable blitbuffer, which is blitted to the screen by paintTo.
 
 Blitbuffer = require "ffi/blitbuffer"
+ButtonDialog = require "ui/widget/buttondialog"
 Device = require "device"
 Font = require "ui/font"
 Geom = require "ui/geometry"
@@ -13,6 +14,7 @@ InputContainer = require "ui/widget/container/inputcontainer"
 RenderText = require "ui/rendertext"
 UIManager = require "ui/uimanager"
 Score_engine = require "score_engine"
+Settings = require "score_settings"
 _ = require "gettext"
 
 Screen = Device.screen
@@ -42,6 +44,10 @@ Viewer = with InputContainer\extend
     @restore_task = nil
     @buffer = Blitbuffer.new @w, @h, Blitbuffer.TYPE_BB8
 
+    @note_scale = Settings.get Settings.NOTE_KEY
+    @text_scale = Settings.get Settings.TEXT_KEY
+    Score_engine.set_sizes @note_scale / 100, @text_scale / 100
+
     pages, err = Score_engine.open @path, @w, @h
     if pages
       @pages = pages
@@ -60,6 +66,7 @@ Viewer = with InputContainer\extend
       @ges_events =
         Tap: {GestureRange\new ges: "tap", range: range}
         Swipe: {GestureRange\new ges: "swipe", range: range}
+        Hold: {GestureRange\new ges: "hold", range: range}
 
   -- The buffer is reused: each page reply is read straight into bb.data.
   .render_current = =>
@@ -90,6 +97,68 @@ Viewer = with InputContainer\extend
     @page = min @page, pages - 1
     @render_current!
     UIManager\setDirty @, "full"
+    true
+
+  -- Size changes apply to the next open: reopen the score, clamp the page and
+  -- repaint. A failed open leaves the viewer in its retryable error state.
+  .apply_sizes = =>
+    Score_engine.set_sizes @note_scale / 100, @text_scale / 100
+    pages, err = Score_engine.open @path, @open_w, @open_h
+    unless pages
+      @error = err or _("Cannot open this score")
+      UIManager\setDirty @, "full"
+      return false
+    @error = nil
+    @pages = pages
+    @page = min @page, pages - 1
+    @render_current!
+    UIManager\setDirty @, "full"
+    true
+
+  .change_size = (kind, delta) =>
+    key = kind == "note" and Settings.NOTE_KEY or Settings.TEXT_KEY
+    current = kind == "note" and @note_scale or @text_scale
+    value = max Settings.MIN, min Settings.MAX, current + delta
+    return true if value == current
+    if kind == "note"
+      @note_scale = value
+    else
+      @text_scale = value
+    Settings.save key, value
+    @apply_sizes!
+    @show_size_dialog!
+    true
+
+  .reset_sizes = =>
+    @note_scale = Settings.DEFAULT
+    @text_scale = Settings.DEFAULT
+    Settings.save Settings.NOTE_KEY, Settings.DEFAULT
+    Settings.save Settings.TEXT_KEY, Settings.DEFAULT
+    @apply_sizes!
+    @show_size_dialog!
+    true
+
+  -- Recreated on every change so its title shows the current percentages.
+  .show_size_dialog = =>
+    if @size_dialog
+      UIManager\close @size_dialog
+      @size_dialog = nil
+    @size_dialog = ButtonDialog\new
+      title: "#{_("Note size")}: #{@note_scale} %  ·  #{_("Text size")}: #{@text_scale} %"
+      buttons: {
+        {
+          {text: _("Notes −"), callback: -> @change_size "note", -Settings.STEP}
+          {text: _("Notes +"), callback: -> @change_size "note", Settings.STEP}
+        }
+        {
+          {text: _("Text −"), callback: -> @change_size "text", -Settings.STEP}
+          {text: _("Text +"), callback: -> @change_size "text", Settings.STEP}
+        }
+        {
+          {text: _("Reset"), callback: -> @reset_sizes!}
+        }
+      }
+    UIManager\show @size_dialog
     true
 
   .turn = (delta) =>
@@ -165,6 +234,9 @@ Viewer = with InputContainer\extend
     if @restore_task
       UIManager\unschedule @restore_task
       @restore_task = nil
+    if @size_dialog
+      UIManager\close @size_dialog
+      @size_dialog = nil
     @suspended = false
     @needs_restore = false
     if @buffer
@@ -188,6 +260,10 @@ Viewer = with InputContainer\extend
     switch g.direction
       when "left" then @turn 1
       when "right" then @turn(-1)
+    true
+
+  .onHold = =>
+    @show_size_dialog!
     true
 
   .onScoreClose = => @onClose!

@@ -1,4 +1,5 @@
 local Blitbuffer = require("ffi/blitbuffer")
+local ButtonDialog = require("ui/widget/buttondialog")
 local Device = require("device")
 local Font = require("ui/font")
 local Geom = require("ui/geometry")
@@ -8,6 +9,7 @@ local InputContainer = require("ui/widget/container/inputcontainer")
 local RenderText = require("ui/rendertext")
 local UIManager = require("ui/uimanager")
 local Score_engine = require("score_engine")
+local Settings = require("score_settings")
 local _ = require("gettext")
 local Screen = Device.screen
 local max, min
@@ -43,6 +45,9 @@ do
     self.needs_restore = false
     self.restore_task = nil
     self.buffer = Blitbuffer.new(self.w, self.h, Blitbuffer.TYPE_BB8)
+    self.note_scale = Settings.get(Settings.NOTE_KEY)
+    self.text_scale = Settings.get(Settings.TEXT_KEY)
+    Score_engine.set_sizes(self.note_scale / 100, self.text_scale / 100)
     local pages, err = Score_engine.open(self.path, self.w, self.h)
     if pages then
       self.pages = pages
@@ -89,6 +94,12 @@ do
             ges = "swipe",
             range = range
           })
+        },
+        Hold = {
+          GestureRange:new({
+            ges = "hold",
+            range = range
+          })
         }
       }
     end
@@ -125,6 +136,96 @@ do
     self.page = min(self.page, pages - 1)
     self:render_current()
     UIManager:setDirty(self, "full")
+    return true
+  end
+  _with_0.apply_sizes = function(self)
+    Score_engine.set_sizes(self.note_scale / 100, self.text_scale / 100)
+    local pages, err = Score_engine.open(self.path, self.open_w, self.open_h)
+    if not (pages) then
+      self.error = err or _("Cannot open this score")
+      UIManager:setDirty(self, "full")
+      return false
+    end
+    self.error = nil
+    self.pages = pages
+    self.page = min(self.page, pages - 1)
+    self:render_current()
+    UIManager:setDirty(self, "full")
+    return true
+  end
+  _with_0.change_size = function(self, kind, delta)
+    local key = kind == "note" and Settings.NOTE_KEY or Settings.TEXT_KEY
+    local current = kind == "note" and self.note_scale or self.text_scale
+    local value = max(Settings.MIN, min(Settings.MAX, current + delta))
+    if value == current then
+      return true
+    end
+    if kind == "note" then
+      self.note_scale = value
+    else
+      self.text_scale = value
+    end
+    Settings.save(key, value)
+    self:apply_sizes()
+    self:show_size_dialog()
+    return true
+  end
+  _with_0.reset_sizes = function(self)
+    self.note_scale = Settings.DEFAULT
+    self.text_scale = Settings.DEFAULT
+    Settings.save(Settings.NOTE_KEY, Settings.DEFAULT)
+    Settings.save(Settings.TEXT_KEY, Settings.DEFAULT)
+    self:apply_sizes()
+    self:show_size_dialog()
+    return true
+  end
+  _with_0.show_size_dialog = function(self)
+    if self.size_dialog then
+      UIManager:close(self.size_dialog)
+      self.size_dialog = nil
+    end
+    self.size_dialog = ButtonDialog:new({
+      title = tostring(_("Note size")) .. ": " .. tostring(self.note_scale) .. " %  ·  " .. tostring(_("Text size")) .. ": " .. tostring(self.text_scale) .. " %",
+      buttons = {
+        {
+          {
+            text = _("Notes −"),
+            callback = function()
+              return self:change_size("note", -Settings.STEP)
+            end
+          },
+          {
+            text = _("Notes +"),
+            callback = function()
+              return self:change_size("note", Settings.STEP)
+            end
+          }
+        },
+        {
+          {
+            text = _("Text −"),
+            callback = function()
+              return self:change_size("text", -Settings.STEP)
+            end
+          },
+          {
+            text = _("Text +"),
+            callback = function()
+              return self:change_size("text", Settings.STEP)
+            end
+          }
+        },
+        {
+          {
+            text = _("Reset"),
+            callback = function()
+              return self:reset_sizes()
+            end
+          }
+        }
+      }
+    })
+    UIManager:show(self.size_dialog)
     return true
   end
   _with_0.turn = function(self, delta)
@@ -223,6 +324,10 @@ do
       UIManager:unschedule(self.restore_task)
       self.restore_task = nil
     end
+    if self.size_dialog then
+      UIManager:close(self.size_dialog)
+      self.size_dialog = nil
+    end
     self.suspended = false
     self.needs_restore = false
     if self.buffer then
@@ -256,6 +361,10 @@ do
     elseif "right" == _exp_0 then
       self:turn(-1)
     end
+    return true
+  end
+  _with_0.onHold = function(self)
+    self:show_size_dialog()
     return true
   end
   _with_0.onScoreClose = function(self)
