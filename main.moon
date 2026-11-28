@@ -5,11 +5,13 @@ DataStorage = require "datastorage"
 DocumentRegistry = require "document/documentregistry"
 InfoMessage = require "ui/widget/infomessage"
 PathChooser = require "ui/widget/pathchooser"
+SpinWidget = require "ui/widget/spinwidget"
 UIManager = require "ui/uimanager"
 WidgetContainer = require "ui/widget/container/widgetcontainer"
 util = require "util"
 _ = require "gettext"
 Score_engine = require "score_engine"
+Settings = require "score_settings"
 
 -- Formats accepted by scoretk's readers. Also used as the file chooser filter
 -- and by KOReader's "Open with" dialog.
@@ -77,6 +79,18 @@ Score = with WidgetContainer\extend
       modal: true
       timeout: 10
 
+  .show_scale_dialog = (key, title) =>
+    spin = SpinWidget\new
+      title_text: title
+      value: Settings.get key
+      value_min: Settings.MIN
+      value_max: Settings.MAX
+      value_step: Settings.STEP
+      default_value: Settings.DEFAULT
+      unit: "%"
+      callback: (widget) -> Settings.save key, widget.value
+    UIManager\show spin
+
   .addToMainMenu = (menu_items) =>
     menu_items.score_viewer =
       text: @fullname
@@ -85,6 +99,14 @@ Score = with WidgetContainer\extend
         {text: _("Open a score file…"), callback: -> @choose_file!}
         {text: _("Example: Ode to Joy (ABC)"), callback: -> @open_score "#{@path}/samples/ode_to_joy.abc"}
         {text: _("Example: MusicXML"), callback: -> @open_score "#{@path}/samples/test_breaks_page.musicxml"}
+        {
+          text_func: -> "#{_("Note size")}: #{Settings.get Settings.NOTE_KEY} %"
+          callback: -> @show_scale_dialog Settings.NOTE_KEY, _("Note size")
+        }
+        {
+          text_func: -> "#{_("Text size")}: #{Settings.get Settings.TEXT_KEY} %"
+          callback: -> @show_scale_dialog Settings.TEXT_KEY, _("Text size")
+        }
         {text: _("About / version"), callback: -> @about!}
       }
 
