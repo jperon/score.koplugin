@@ -43,7 +43,7 @@ do
       provider_name = self.fullname,
       provider = self.name,
       order = 40,
-      disable_file = true,
+      disable_file = false,
       disable_type = false
     })
   end

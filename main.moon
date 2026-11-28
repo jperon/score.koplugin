@@ -45,7 +45,7 @@ Score = with WidgetContainer\extend
       provider_name: @fullname
       provider: @name
       order: 40
-      disable_file: true
+      disable_file: false
       disable_type: false
 
   .isFileTypeSupported = (file) => is_supported file

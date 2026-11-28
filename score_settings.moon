@@ -9,14 +9,15 @@ TEXT_KEY = "score_text_scale"
 -- 100 % of the note setting means 0.7 on the engine side: the printed note
 -- size is too large on an e-reader.
 BASE_NOTE_SCALE = 0.7
-MIN_NOTE = 50
+MIN_NOTE = 10
 MAX_NOTE = 400
-MIN_TEXT = 50
+MIN_TEXT = 10
 MAX_TEXT = 300
 STEP = 10
 DEFAULT = 100
 
--- Engine accepts `set scale` in [0.3, 3.0]: 50 % -> 0.35, 400 % -> 2.8.
+-- Engine accepts `set scale` down to 0.07 and `set text` down to 0.1:
+-- 10 % -> 0.07 (notes) or 0.1 (text), 400 % -> 2.8.
 bounds = (key) ->
   if key == NOTE_KEY
     MIN_NOTE, MAX_NOTE
