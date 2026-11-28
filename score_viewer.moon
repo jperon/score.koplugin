@@ -54,11 +54,18 @@ Viewer = with InputContainer\extend
 
     @note_scale = Settings.get Settings.NOTE_KEY
     @text_scale = Settings.get Settings.TEXT_KEY
+    -- Per-file part sizes, applied before the first open (a suspend or a dead
+    -- engine later reopens the score with the same sizes: the engine module
+    -- keeps them).
+    @part_sizes = Settings.get_part_sizes @path
+    @parts = {}
     Score_engine.set_sizes Settings.note_factor!, Settings.text_factor!
+    Score_engine.set_part_sizes @part_sizes
 
     pages, err = Score_engine.open @path, @w, @h
     if pages
       @pages = pages
+      @parts = Score_engine.parts! or {}
       @render_current!
     else
       @error = err or _("Cannot open this score")
@@ -142,6 +149,7 @@ Viewer = with InputContainer\extend
   -- repaint. A failed open leaves the viewer in its retryable error state.
   .apply_sizes = =>
     Score_engine.set_sizes @note_scale / 100 * Settings.BASE_NOTE_SCALE, @text_scale / 100
+    Score_engine.set_part_sizes @part_sizes
     pages, err = Score_engine.open @path, @open_w, @open_h
     unless pages
       @error = err or _("Cannot open this score")
@@ -156,14 +164,23 @@ Viewer = with InputContainer\extend
 
   -- Both sizes live in one shared modal dialog (score_settings.show_dialog).
   -- Applying it reopens the score, so the page reflects the new setting
-  -- immediately and stays visible behind the dialog.
+  -- immediately and stays visible behind the dialog. The extra "Part sizes…"
+  -- button is offered only while a score is open.
   .show_size_dialog = =>
     viewer = @
     on_apply = (note, text) ->
       viewer.note_scale = note
       viewer.text_scale = text
       viewer\apply_sizes!
-    @size_dialog = Settings.show_dialog on_apply, -> @size_dialog = nil
+    on_part_sizes = (sizes) ->
+      viewer.part_sizes = sizes
+      viewer\apply_sizes!
+    part_ctx = {
+      path: @path
+      parts: @parts
+      on_sizes: on_part_sizes
+    }
+    @size_dialog = Settings.show_dialog on_apply, (-> @size_dialog = nil), part_ctx
     true
 
   .turn = (delta) =>
