@@ -1,8 +1,9 @@
 -- Host-side tests of the engraving subprocess protocol, run with LuaJIT:
 --   SCORETK_ENGRAVE_SERVE=/path/to/scoretk-engrave-serve \
 --     timeout 60 prlimit --as=3000000000 luajit test/score_engine_spec.lua
--- A real KOReader BlitBuffer is not needed: any table with uint8_t `data`
--- and a byte `stride` has the shape used by Engine.page().
+-- A real KOReader BlitBuffer is not needed: Engine.page() falls back to a
+-- plain table with uint8_t `data` and a byte `stride` when ffi/blitbuffer
+-- cannot be loaded outside KOReader.
 
 ffi = require "ffi"
 C = ffi.C
@@ -24,39 +25,42 @@ version, err = Engine.version!
 assert version, err
 print "version: #{version}"
 
+free_page = (bb) ->
+  bb\free! if bb and bb.free
+  true
+
+count_dark = (bb, width, height) ->
+  data = bb.data
+  dark = 0
+  for row = 0, height - 1
+    base = row * bb.stride
+    for col = 0, width - 1
+      dark += 1 if data[base + col] < 128
+  dark
+
 check_score = (path, width, height) ->
   pages, err = Engine.open path, width, height
   assert pages, "open #{path}: #{err}"
   assert pages > 0, "no page in #{path}"
-  buffer = ffi.new "uint8_t[?]", width * height
-  bb = data: buffer, stride: width
-  ok, msg = Engine.page 0, bb, width, height
-  assert ok, "page #{path}: #{msg}"
-  dark = 0
-  for i = 0, width * height - 1
-    dark = dark + 1 if buffer[i] < 128
+  bb, page_h = Engine.page 0, width, height
+  assert bb, "page #{path}: #{page_h}"
+  assert page_h >= height,
+    "page height #{page_h} is below screen height #{height}"
+  dark = count_dark bb, width, page_h
   assert dark > 0, "page 0 of #{path} has no black pixel"
-  print "OK: #{path}: #{pages} pages, #{dark} dark pixels"
-  buffer, bb
+  print "OK: #{path}: #{pages} pages, #{page_h} px high, #{dark} dark pixels"
+  bb, page_h
 
-buffer, bb = check_score "samples/ode_to_joy.abc", 600, 800
-check_score "samples/test_breaks_page.musicxml", 800, 1100
+bb, page_h = check_score "samples/ode_to_joy.abc", 600, 800
+free_page bb
+bb, page_h = check_score "samples/test_breaks_page.musicxml", 800, 1100
+free_page bb
 
--- Padded stride: each row must land at its own offset, without padding bytes.
 width, height = 600, 800
 pages, err = Engine.open "samples/ode_to_joy.abc", width, height
 assert pages, err
-ok, msg = Engine.page 0, bb, width, height
-assert ok, msg
-stride = width + 16
-padded = ffi.new "uint8_t[?]", stride * height
-padded_bb = data: padded, stride: stride
-ok, msg = Engine.page 0, padded_bb, width, height
-assert ok, "padded page: #{msg}"
-assert C.memcmp(buffer, padded, width) == 0, "padded row 0 differs"
-print "OK: padded stride rendered row by row"
 
-ok, msg = Engine.page 999, bb, width, height
+ok, msg = Engine.page 999, width, height
 assert ok == nil, "out-of-range page accepted"
 assert(msg\match("out of range"), "unexpected error: #{msg}")
 print "OK: out-of-range page rejected: #{msg}"
@@ -97,20 +101,20 @@ assert C.waitpid(child, status, C.WNOHANG) == -1, "engine child left as zombie"
 print "OK: no zombie after external kill"
 
 -- The next page request restarts the engine and reopens the same score once.
-ok, msg = Engine.page 0, bb, width, height
-assert ok, "page after kill: #{msg}"
-dark = 0
-for i = 0, width * height - 1
-  dark = dark + 1 if buffer[i] < 128
+bb, page_h = Engine.page 0, width, height
+assert bb, "page after kill: #{page_h}"
+dark = count_dark bb, width, page_h
 assert dark > 0, "page after kill has no black pixel"
 print "OK: dead engine reopened automatically on page request (#{dark} dark pixels)"
+free_page bb
 
 Engine.close!
 pages, err = Engine.reopen "samples/ode_to_joy.abc", width, height
 assert pages, "explicit reopen: #{err}"
-ok, msg = Engine.page 0, bb, width, height
-assert ok, "page after explicit reopen: #{msg}"
+bb, page_h = Engine.page 0, width, height
+assert bb, "page after explicit reopen: #{page_h}"
 print "OK: explicit reopen restored page 0"
+free_page bb
 
 read_file = (path) ->
   handle = assert io.open path, "r"
@@ -167,15 +171,72 @@ child = Engine.pid!
 assert child and child > 0, "no wrapper child to kill"
 assert C.kill(child, 9) == 0, "cannot kill wrapper child"
 clear_file log_path
-ok, msg = Engine.page 0, bb, width, height
-assert ok, "page after sized kill: #{msg}"
+bb, page_h = Engine.page 0, width, height
+assert bb, "page after sized kill: #{page_h}"
 assert assert_sized_opens(read_file(log_path), 1.2, 0.8) == 1, "expected one sized reopen"
 print "OK: set scale/set text precede automatic reopen"
+free_page bb
 
 Engine.close!
 assert 0 == C.setenv("SCORETK_ENGRAVE_SERVE", exe, 1), "cannot restore SCORETK_ENGRAVE_SERVE"
 Engine.set_sizes 1, 1
 
+-- Fake engines for the two `page` reply formats: width 16, screen height 10.
+-- They answer the whole protocol, so a short or extra read would desync the
+-- next `version` reply and fail the assertions below.
+fake_script = (path, reply, bytes) ->
+  handle = assert io.open path, "w"
+  handle\write [[#!/usr/bin/env bash
+while IFS= read -r line; do
+  case "$line" in
+    version) echo "ok fake" ;;
+    set*) echo ok ;;
+    open*) echo "ok 1" ;;
+    page*)
+      printf 'REPLY\n'
+      dd if=/dev/zero bs=BYTES count=1 2>/dev/null | tr '\000' '\377'
+      ;;
+    close|quit) exit 0 ;;
+    *) echo "err unknown command" ;;
+  esac
+done
+]]\gsub("REPLY", reply)\gsub("BYTES", tostring bytes)
+  handle\close!
+  os.execute "chmod +x #{path}"
+
+old_script = "tmp/fake-engine-old.sh"
+fake_script old_script, "ok 160", 160
+assert 0 == C.setenv("SCORETK_ENGRAVE_SERVE", old_script, 1), "cannot use old fake engine"
 Engine.close!
+Engine.set_sizes 1, 1
+pages, err = Engine.open "samples/ode_to_joy.abc", 16, 10
+assert pages, "open with old-format engine: #{err}"
+bb, page_h = Engine.page 0, 16, 10
+assert bb, "old-format page: #{page_h}"
+assert page_h == 10, "old-format page height #{page_h} ~= screen height 10"
+again, err = Engine.version!
+assert again == "fake", "old-format page left the stream desynced: #{again or err}"
+print "OK: old 'ok <bytes>' page reply accepted (H = h)"
+free_page bb
+
+new_script = "tmp/fake-engine-new.sh"
+fake_script new_script, "ok 320 20", 320
+assert 0 == C.setenv("SCORETK_ENGRAVE_SERVE", new_script, 1), "cannot use new fake engine"
+Engine.close!
+Engine.set_sizes 1, 1
+pages, err = Engine.open "samples/ode_to_joy.abc", 16, 10
+assert pages, "open with new-format engine: #{err}"
+bb, page_h = Engine.page 0, 16, 10
+assert bb, "new-format page: #{page_h}"
+assert page_h == 20, "new-format page height #{page_h} ~= 20"
+assert page_h >= 10, "new-format page height #{page_h} is below screen height"
+assert bb.stride == 16, "new-format page stride #{bb.stride} ~= width 16"
+again, err = Engine.version!
+assert again == "fake", "new-format page left the stream desynced: #{again or err}"
+print "OK: new 'ok <bytes> <H>' page reply accepted (H = 20 >= h = 10)"
+free_page bb
+
+Engine.close!
+assert 0 == C.setenv("SCORETK_ENGRAVE_SERVE", exe, 1), "cannot restore SCORETK_ENGRAVE_SERVE"
 assert Engine.pid! == nil, "engine still running after close"
 print "OK: score_engine"

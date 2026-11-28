@@ -17,6 +17,37 @@ local BIN_NAME = "scoretk-engrave-serve"
 local ENV_VAR = "SCORETK_ENGRAVE_SERVE"
 local source = debug.getinfo(1, "S").source
 local plugin_dir = source:match("^@(.*)/[^/]+$" or ".")
+local Blitbuffer = nil
+local get_blitbuffer
+get_blitbuffer = function()
+  if not (Blitbuffer) then
+    local ok, mod = pcall(require, "ffi/blitbuffer")
+    if ok then
+      Blitbuffer = mod
+    end
+  end
+  return Blitbuffer
+end
+local new_page_buffer
+new_page_buffer = function(width, height)
+  local bb_class = get_blitbuffer()
+  if bb_class then
+    return bb_class.new(width, height, bb_class.TYPE_BB8)
+  end
+  return {
+    data = ffi.new("uint8_t[?]", width * height),
+    stride = width,
+    w = width,
+    h = height
+  }
+end
+local free_page_buffer
+free_page_buffer = function(bb)
+  if bb and bb.free then
+    bb:free()
+  end
+  return true
+end
 local pid = nil
 local read_fd = -1
 local write_fd = -1
@@ -273,7 +304,7 @@ set_sizes = function()
   return true
 end
 local page_once
-page_once = function(n, bb, width, height)
+page_once = function(n, width, height)
   local ok, err = start()
   if not (ok) then
     return nil, err
@@ -295,16 +326,25 @@ page_once = function(n, bb, width, height)
   if not (payload) then
     return nil, err
   end
-  local count = tonumber(payload:match("^%s*(%d+)%s*$"))
-  local expected = width * height
+  local count_text, page_h_text = payload:match("^%s*(%d+)%s*(%d*)%s*$")
+  local count = tonumber(count_text)
+  if not (count) then
+    return nil, "unexpected page reply: " .. tostring(payload)
+  end
+  local page_h = tonumber(page_h_text) or height
+  if page_h < height then
+    return nil, "page height " .. tostring(page_h) .. " is below screen height " .. tostring(height)
+  end
+  local expected = width * page_h
   if not (count == expected) then
     return nil, "unexpected page size: " .. tostring(payload)
   end
+  local bb = new_page_buffer(width, page_h)
   local ptr = ffi.cast("uint8_t*", bb.data)
   if bb.stride == width then
     ok, err = read_exact(read_fd, ptr, expected, deadline)
   else
-    for row = 0, height - 1 do
+    for row = 0, page_h - 1 do
       ok, err = read_exact(read_fd, ptr + row * bb.stride, width, deadline)
       if not (ok) then
         break
@@ -313,9 +353,10 @@ page_once = function(n, bb, width, height)
   end
   if not (ok) then
     kill_and_reap()
+    free_page_buffer(bb)
     return nil, err
   end
-  return true
+  return bb, page_h
 end
 local M
 M = {
@@ -373,16 +414,16 @@ M = {
     end
     return pages
   end,
-  page = function(n, bb, width, height)
+  page = function(n, width, height)
     if down and last_path then
       local pages, err = M.reopen()
       if not (pages) then
         return nil, err
       end
     end
-    local ok, msg = page_once(n, bb, width, height)
-    if ok then
-      return true
+    local bb, msg = page_once(n, width, height)
+    if bb then
+      return bb, msg
     end
     if not (down and last_path) then
       return nil, msg
@@ -391,9 +432,9 @@ M = {
     if not (pages) then
       return nil, msg
     end
-    local ok2, msg2 = page_once(n, bb, width, height)
-    if ok2 then
-      return true
+    local bb2, msg2 = page_once(n, width, height)
+    if bb2 then
+      return bb2, msg2
     end
     return nil, msg2
   end,

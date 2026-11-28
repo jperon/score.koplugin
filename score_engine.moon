@@ -1,10 +1,13 @@
 -- Persistent scoretk engraving subprocess, spoken to over stdin/stdout.
 --
 -- All layout memory lives in the child and returns to the system when it
--- exits. KOReader only keeps two pipe descriptors and one BB8 page buffer.
+-- exits. KOReader only keeps two pipe descriptors and one BB8 page buffer,
+-- sized to the engraved page (which may be taller than the screen).
 -- Protocol: `version`, `open <w> <h> <path>`, `page <n>`, `close`, `quit`.
--- Replies are `ok …` / `err <message>`; a page reply is followed by exactly
--- w*h raw grey bytes (0 = black), row by row, without padding.
+-- Replies are `ok …` / `err <message>`; a page reply (`ok <bytes> <H>`) is
+-- followed by exactly w*H raw grey bytes (0 = black), row by row, without
+-- padding. H is the full engraved page height, at least the screen height;
+-- the old `ok <bytes>` reply is still accepted and means H = h.
 
 ffi = require "ffi"
 require "ffi/posix_h"
@@ -30,6 +33,31 @@ ENV_VAR = "SCORETK_ENGRAVE_SERVE"
 
 source = debug.getinfo(1, "S").source
 plugin_dir = source\match "^@(.*)/[^/]+$" or "."
+
+-- Pages can be taller than the screen, so the page buffer is allocated here,
+-- after the reply gives its height. KOReader's ffi/blitbuffer is required
+-- lazily: host-side tests run without KOReader's C libraries.
+Blitbuffer = nil
+get_blitbuffer = ->
+  unless Blitbuffer
+    ok, mod = pcall require, "ffi/blitbuffer"
+    Blitbuffer = mod if ok
+  Blitbuffer
+
+new_page_buffer = (width, height) ->
+  bb_class = get_blitbuffer!
+  return bb_class.new width, height, bb_class.TYPE_BB8 if bb_class
+  -- Test fallback shaped like a BB8: uint8_t data, byte stride, no padding.
+  return {
+    data: ffi.new "uint8_t[?]", width * height
+    stride: width
+    w: width
+    h: height
+  }
+
+free_page_buffer = (bb) ->
+  bb\free! if bb and bb.free
+  true
 
 pid = nil
 read_fd = -1
@@ -215,8 +243,9 @@ set_sizes = ->
   true
 
 -- One page attempt; transport failures mark the engine down, protocol errors
--- (e.g. an out-of-range page) do not.
-page_once = (n, bb, width, height) ->
+-- (e.g. an out-of-range page) do not. Returns the allocated page buffer and
+-- its full height.
+page_once = (n, width, height) ->
   ok, err = start!
   return nil, err unless ok
   deadline = now_ms! + PAGE_TIMEOUT
@@ -230,21 +259,28 @@ page_once = (n, bb, width, height) ->
     return nil, err
   payload, err = parse_reply line
   return nil, err unless payload
-  count = tonumber payload\match "^%s*(%d+)%s*$"
-  expected = width * height
+  count_text, page_h_text = payload\match "^%s*(%d+)%s*(%d*)%s*$"
+  count = tonumber count_text
+  return nil, "unexpected page reply: #{payload}" unless count
+  page_h = tonumber(page_h_text) or height
+  if page_h < height
+    return nil, "page height #{page_h} is below screen height #{height}"
+  expected = width * page_h
   return nil, "unexpected page size: #{payload}" unless count == expected
 
+  bb = new_page_buffer width, page_h
   ptr = ffi.cast "uint8_t*", bb.data
   if bb.stride == width
     ok, err = read_exact read_fd, ptr, expected, deadline
   else
-    for row = 0, height - 1
+    for row = 0, page_h - 1
       ok, err = read_exact read_fd, ptr + row * bb.stride, width, deadline
       break unless ok
   unless ok
     kill_and_reap!
+    free_page_buffer bb
     return nil, err
-  true
+  bb, page_h
 
 local ^  -- forward declare M for the restart closures below
 M = {
@@ -291,19 +327,20 @@ M = {
     return nil, err unless pages
     pages
 
-  -- Reads one page straight into the BB8 buffer, with no Lua byte string.
-  -- A dead engine (kill, broken pipe, timeout, suspend) is restarted once.
-  page: (n, bb, width, height) ->
+  -- Reads one page into a freshly allocated BB8 of width × H and returns it
+  -- with H. A dead engine (kill, broken pipe, timeout, suspend) is restarted
+  -- once. The caller owns the buffer and must free it.
+  page: (n, width, height) ->
     if down and last_path
       pages, err = M.reopen!
       return nil, err unless pages
-    ok, msg = page_once n, bb, width, height
-    return true if ok
+    bb, msg = page_once n, width, height
+    return bb, msg if bb
     return nil, msg unless down and last_path
     pages, err = M.reopen!
     return nil, msg unless pages
-    ok2, msg2 = page_once n, bb, width, height
-    return true if ok2
+    bb2, msg2 = page_once n, width, height
+    return bb2, msg2 if bb2
     nil, msg2
 
   -- Graceful quit, then reap (WNOHANG first, SIGKILL if needed): no zombie.
