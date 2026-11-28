@@ -185,6 +185,9 @@ Viewer = with InputContainer\extend
       UIManager\close @size_dialog
       @size_dialog = nil
     @size_dialog = ButtonDialog\new
+      -- The viewer is a full-screen modal window: a non-modal dialog would be
+      -- stacked below it, never painted and never reached by a tap.
+      modal: true
       title: "#{_("Note size")}: #{@note_scale} %  ·  #{_("Text size")}: #{@text_scale} %"
       buttons: {
         {

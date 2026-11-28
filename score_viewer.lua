@@ -225,6 +225,7 @@ do
       self.size_dialog = nil
     end
     self.size_dialog = ButtonDialog:new({
+      modal = true,
       title = tostring(_("Note size")) .. ": " .. tostring(self.note_scale) .. " %  ·  " .. tostring(_("Text size")) .. ": " .. tostring(self.text_scale) .. " %",
       buttons = {
         {
