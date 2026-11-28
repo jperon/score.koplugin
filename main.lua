@@ -91,8 +91,8 @@ do
     local spin = SpinWidget:new({
       title_text = title,
       value = Settings.get(key),
-      value_min = Settings.MIN,
-      value_max = Settings.MAX,
+      value_min = Settings.min_for(key),
+      value_max = Settings.max_for(key),
       value_step = Settings.STEP,
       default_value = Settings.DEFAULT,
       unit = "%",
