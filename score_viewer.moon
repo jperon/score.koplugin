@@ -67,6 +67,10 @@ Viewer = with InputContainer\extend
       @pages = pages
       @parts = Score_engine.parts! or {}
       @render_current!
+      -- History and provider association: only a score that really opened.
+      -- A suspend/resume or a size change reopens it later but must not add
+      -- it again.
+      @on_opened! if @on_opened
     else
       @error = err or _("Cannot open this score")
 

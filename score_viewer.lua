@@ -62,6 +62,9 @@ do
       self.pages = pages
       self.parts = Score_engine.parts() or { }
       self:render_current()
+      if self.on_opened then
+        self:on_opened()
+      end
     else
       self.error = err or _("Cannot open this score")
     end

@@ -5,6 +5,7 @@ DataStorage = require "datastorage"
 DocumentRegistry = require "document/documentregistry"
 InfoMessage = require "ui/widget/infomessage"
 PathChooser = require "ui/widget/pathchooser"
+ReadHistory = require "readhistory"
 UIManager = require "ui/uimanager"
 WidgetContainer = require "ui/widget/container/widgetcontainer"
 util = require "util"
@@ -46,14 +47,58 @@ Score = with WidgetContainer\extend
       order: 40
       disable_file: false
       disable_type: false
+    -- The file manager and the history ask DocumentRegistry which handler to
+    -- use for a file; a type association (the one the "Open with… → Always"
+    -- dialog writes) routes our score formats here. Extensions a reader engine
+    -- already claims (.xml) are left alone and associated per file instead.
+    for suffix in pairs EXTENSIONS
+      unless DocumentRegistry\getProviders "file." .. suffix
+        @associate_type suffix
 
   .isFileTypeSupported = (file) => is_supported file
 
   .openFile = (file) => @open_score file
 
   .open_score = (path) =>
+    plugin = @
     Viewer = require "score_viewer"
-    UIManager\show Viewer\new path: path
+    UIManager\show Viewer\new
+      path: path
+      -- Called once the score is really open, whatever way led here.
+      on_opened: -> plugin\record_opened path
+
+  -- Same key and shape as the global choice of the "Open with…" dialog.
+  .associate_type = (suffix) =>
+    providers = G_reader_settings\readSetting "provider", {}
+    return if providers[suffix] == @name
+    providers[suffix] = @name
+    G_reader_settings\saveSetting "provider", providers
+    G_reader_settings\flush!
+
+  -- A score whose extension is also read by a document engine (.xml) gets a
+  -- per-file association: the type one would steal that format.
+  .associate_file = (path) =>
+    return unless DocumentRegistry\getProviders path
+    DocumentRegistry\setProvider path, {provider: @name}, false
+
+  -- Adds the score to KOReader's history, like ReaderUI does for a book.
+  -- addItem also makes it "lastfile"; reader.lua opens that through ReaderUI,
+  -- which ignores auxiliary providers, so keep the last regular book there
+  -- instead of ending up on "File is not supported" at the next start.
+  .record_opened = (path) =>
+    @associate_file path
+    ReadHistory\addItem path
+    return unless is_supported G_reader_settings\readSetting "lastfile"
+    last = nil
+    for entry in *ReadHistory.hist
+      if entry.select_enabled and not is_supported entry.file
+        last = entry.file
+        break
+    if last
+      G_reader_settings\saveSetting "lastfile", last
+    else
+      G_reader_settings\delSetting "lastfile"
+    G_reader_settings\flush!
 
   .choose_file = =>
     UIManager\show PathChooser\new
