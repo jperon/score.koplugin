@@ -8,23 +8,32 @@
 #           "key K"      envoie une touche (xdotool key)
 #           "suspend"    broadcast Suspend, vérifie qu'aucun moteur ne tourne
 #           "resume"     broadcast Resume, vérifie que le moteur revient
+#           "close"      ferme le lecteur de partitions, vérifie que le moteur part
+#           "history"    affiche l'historique puis touche sa première entrée,
+#                        vérifie que la partition se rouvre dans le lecteur
 #
 # La partition de test est ouverte SANS passer par le menu du plugin : reader.lua
 # est lancé sur samples/ (gestionnaire de fichiers), et un plugin de test demande
-# au gestionnaire d'ouvrir samples/test_breaks_page.musicxml exactement comme le
-# fait « Ouvrir avec… → Score viewer » (le plugin est un fournisseur auxiliaire).
+# au gestionnaire d'ouvrir samples/test_breaks_page.musicxml comme le ferait un
+# tap sur le fichier (le plugin s'est déclaré fournisseur par défaut de ses
+# extensions dans DocumentRegistry, sans toucher aux formats de KOReader).
 # Passer directement le fichier à reader.lua ne conviendrait pas :
 # ReaderUI:showReader ignore les fournisseurs auxiliaires et afficherait
 # « File is not supported ». Quand le script commence ses étapes, la partition
 # est donc DÉJÀ affichée : toute étape « click » est un geste sur la partition
-# (droite = page suivante, gauche = page précédente, haut = fermeture), jamais
-# une navigation dans les menus.
+# (droite = page suivante, gauche = page précédente, haut = fermeture), sauf
+# l'étape « history », qui ferme le lecteur puis passe par l'historique.
+#
+# Le script vérifie aussi que la partition entre dans l'historique KOReader
+# ($EMU/history.lua) à l'ouverture, et que l'entrée de l'historique la rouvre
+# dans le lecteur de partitions (étape « history »). L'historique de
+# l'émulateur garde donc cette partition, comme après un usage normal.
 #
 # Le script teste LE WORKTREE COURANT : il crée temporairement le lien
 # plugins/score.koplugin de l'émulateur vers lui, lance l'émulateur, puis
 # recherche Traceback / "attempt to" / "luajit:" dans le journal. Code de sortie
-# 0 = rien trouvé, 1 = erreur Lua, 2 = l'émulateur n'a pas démarré ou la
-# partition ne s'est pas ouverte.
+# 0 = rien trouvé, 1 = erreur Lua, 2 = l'émulateur n'a pas démarré, la partition
+# ne s'est pas ouverte ou n'est pas entrée dans l'historique.
 # Le lien est TOUJOURS rétabli (trap EXIT INT TERM), y compris en cas d'échec.
 # Aucune capture n'est écrite en dehors de tmp/ du worktree (par défaut).
 #
@@ -50,6 +59,8 @@ LINK="$EMU/plugins/score.koplugin"
 TESTPLUG="$EMU/plugins/zzscoretest.koplugin"
 LOG="$OUT/emulateur.log"
 LOCK="$HERE/tmp/emulateur.lock"
+# L'émulateur stocke ses données dans son répertoire (datastorage ".")
+HIST="$EMU/history.lua"
 
 exec 9>"$LOCK"
 flock 9
@@ -112,6 +123,41 @@ local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local Test = WidgetContainer:extend{ name = "zzscoretest" }
 local ctrl = os.getenv("SCORETK_SMOKE_CTRL")
 local open_path = os.getenv("SCORETK_SMOKE_OPEN")
+
+-- Point à toucher pour ouvrir la première entrée de l'historique, dans le
+-- repère de l'émulateur (le script ajoute le décalage de la fenêtre). Le menu
+-- peut être une liste ou la mosaïque de CoverBrowser : on part du premier
+-- élément après l'éventuel espacement/séparateur de tête.
+local function write_history_xy(path)
+  local fm = FileManager.instance
+  local menu = fm and fm.history and fm.history.booklist_menu
+  if not menu or not menu.item_dimen or not menu.item_group[1] then return end
+  local header_h = 0
+  if not menu.no_title and menu.title_bar then
+    header_h = menu.title_bar:getHeight()
+  end
+  local top = menu.dimen.y + menu.border_size + header_h
+  local first = menu.item_group[1]
+  if not first.entry then -- helper before the first row (margin, separator)
+    top = top + first:getSize().h
+  end
+  local item_h = menu.item_dimen.h
+  local y = top + math.floor(item_h / 2)
+  local x
+  if menu.display_mode_type == "mosaic" then
+    -- première vignette, en haut à gauche de la grille
+    x = menu.dimen.x + menu.border_size + (menu.item_margin or 0)
+      + math.floor((menu.item_width or menu.item_dimen.w) / 2)
+  else
+    x = menu.dimen.x + menu.border_size + math.floor(menu.inner_dimen.w / 2)
+  end
+  local f = io.open(path, "w")
+  if f then
+    f:write(x, " ", y, "\n")
+    f:close()
+  end
+end
+
 function Test:init()
   self.opened = false
   self.poll = function()
@@ -124,12 +170,28 @@ function Test:init()
         UIManager:broadcastEvent(Event:new(name == "suspend" and "Suspend" or "Resume"))
       end
     end
-    -- Le gestionnaire n'existe qu'une fois l'interface construite. Même appel
-    -- que « Ouvrir avec… → Score viewer » : fournisseur auxiliaire du fichier.
+    -- Rafraîchit l'historique et donne au script le point de la première
+    -- entrée : c'est le même gestionnaire qu'un tap sur cette entrée.
+    local ask = ctrl .. "/history"
+    local fh = io.open(ask, "r")
+    if fh then
+      fh:close()
+      os.remove(ask)
+      local fm = FileManager.instance
+      if fm then
+        local old = fm.history.booklist_menu
+        if old then old:onClose() end
+        fm.history:onShowHist()
+        write_history_xy(ctrl .. "/history_xy")
+      end
+    end
+    -- Le gestionnaire n'existe qu'une fois l'interface construite. Même
+    -- résolution que pour un tap dans le gestionnaire ou l'historique :
+    -- le plugin est fournisseur du fichier via DocumentRegistry.
     local fm = FileManager.instance
     if open_path and not self.opened and fm and fm["score"] then
       self.opened = true
-      fm["score"]:openFile(open_path)
+      fm:openFile(open_path)
     end
     UIManager:scheduleIn(0.2, self.poll)
   end
@@ -171,6 +233,9 @@ XPID=$!
 sleep 2
 export DISPLAY=":$D"
 unset WAYLAND_DISPLAY
+
+# Marque le début de ce lancement : history.lua doit être réécrit après.
+: > "$OUT/launch.stamp"
 
 setsid nice -n 19 ionice -c3 prlimit --as=3000000000 env PATH="$WPATH:$PATH" LC_MESSAGES=C SDL_VIDEODRIVER=x11 \
   EMULATE_READER_W=${SMOKE_W:-800} EMULATE_READER_H=${SMOKE_H:-1100} EMULATE_READER_DPI=160 \
@@ -224,6 +289,22 @@ if ! engine_running; then
 fi
 sleep 2
 
+# L'ouverture par le lecteur doit entrer dans l'historique KOReader, comme un
+# livre : le fichier est réécrit pendant ce lancement et contient la partition.
+i=0
+while [ $i -lt 20 ]; do
+  [ -f "$HIST" ] && [ "$HIST" -nt "$OUT/launch.stamp" ] \
+    && grep -qF "test_breaks_page.musicxml" "$HIST" && break
+  sleep 1; i=$((i+1))
+done
+if ! { [ -f "$HIST" ] && [ "$HIST" -nt "$OUT/launch.stamp" ] \
+       && grep -qF "test_breaks_page.musicxml" "$HIST"; }; then
+  echo "ÉCHEC : la partition n'est pas entrée dans l'historique ($HIST)" >&2
+  tail -20 "$HIST" 2>/dev/null
+  exit 2
+fi
+echo "OK : la partition est dans l'historique ($HIST)"
+
 for w in $(xdotool search --onlyvisible --name . 2>/dev/null); do xdotool windowmove $w 0 34; done
 sleep 2
 import -window root "$OUT/start.png"
@@ -257,6 +338,43 @@ run_step() {
       fi
       echo "OK : moteur relancé après le réveil"
       ;;
+    close)
+      # Tap dans la bande du haut du lecteur : il se ferme.
+      click 400 50
+      sleep 1
+      if engine_running; then
+        echo "ÉCHEC : moteur encore vivant après fermeture du lecteur" >&2
+        exit 1
+      fi
+      echo "OK : lecteur de partitions fermé, moteur arrêté"
+      ;;
+    history)
+      # Rafraîchit l'historique (le score vient d'y être ajouté) et récupère le
+      # point de sa première entrée, puis la touche comme le ferait l'utilisateur.
+      rm -f "$CTRL/history_xy"
+      touch "$CTRL/history"
+      sleep 3
+      import -window root "$OUT/historique.png"
+      if [ ! -s "$CTRL/history_xy" ]; then
+        echo "ÉCHEC : première entrée de l'historique introuvable" >&2
+        exit 1
+      fi
+      set -- $(cat "$CTRL/history_xy")
+      xdotool mousemove "$1" "$(( $2 + 34 ))" click 1
+      sleep 3
+      i=0
+      while [ $i -lt 20 ]; do
+        engine_running && break
+        sleep 1; i=$((i+1))
+      done
+      if ! engine_running; then
+        echo "ÉCHEC : la partition ne se rouvre pas depuis l'historique" >&2
+        tail -20 "$LOG"
+        exit 1
+      fi
+      echo "OK : partition rouverte depuis l'historique"
+      import -window root "$OUT/historique_rouverte.png"
+      ;;
     shot)  import -window root "$OUT/$2.png" ;;
     key)   xdotool key "$2"; sleep 1 ;;
     *)     echo "étape inconnue : $*" >&2 ;;
@@ -264,7 +382,8 @@ run_step() {
 }
 if [ "$#" -eq 0 ]; then
   set -- "click 650 600" "shot page_suivante" "suspend" "resume" \
-       "shot apres_reveil" "click 150 600" "shot page_precedente"
+       "shot apres_reveil" "click 150 600" "shot page_precedente" \
+       "close" "history"
 fi
 for etape in "$@"; do run_step "$etape"; done
 
