@@ -4,6 +4,10 @@
 -- sizes have their own bounds; the note percentage is also multiplied by
 -- BASE_NOTE_SCALE before reaching the engine.
 
+DoubleSpinWidget = require "ui/widget/doublespinwidget"
+UIManager = require "ui/uimanager"
+_ = require "gettext"
+
 NOTE_KEY = "score_note_scale"
 TEXT_KEY = "score_text_scale"
 -- 100 % of the note setting means 0.7 on the engine side: the printed note
@@ -58,6 +62,43 @@ M = {
 
   note_factor: -> M.get_note! / 100 * BASE_NOTE_SCALE
   text_factor: -> M.get_text! / 100
+
+  -- One dialog for both sizes, shared by the viewer (settings icon, long
+  -- press) and the menu. Values are saved on Apply; `on_apply` then gets the
+  -- clamped values, `on_close` runs when the dialog is dismissed.
+  show_dialog: (on_apply, on_close) ->
+    dialog = DoubleSpinWidget\new
+      -- The viewer is a full-screen modal window: a non-modal dialog would be
+      -- stacked below it, never painted and never reached by a tap.
+      modal: true
+      title_text: _("Note and text size")
+      left_text: _("Notes")
+      right_text: _("Text")
+      left_value: M.get NOTE_KEY
+      right_value: M.get TEXT_KEY
+      left_min: MIN_NOTE
+      left_max: MAX_NOTE
+      right_min: MIN_TEXT
+      right_max: MAX_TEXT
+      left_step: STEP
+      right_step: STEP
+      left_hold_step: STEP
+      right_hold_step: STEP
+      left_default: DEFAULT
+      right_default: DEFAULT
+      default_text: _("Reset")
+      unit: "%"
+      ok_text: _("Apply")
+      cancel_text: _("Close")
+      ok_always_enabled: true
+      keep_shown_on_apply: true
+      callback: (note, text) ->
+        note = M.save NOTE_KEY, note
+        text = M.save TEXT_KEY, text
+        on_apply note, text if on_apply
+      close_callback: on_close
+    UIManager\show dialog
+    dialog
 }
 
 return M

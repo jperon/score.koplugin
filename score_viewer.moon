@@ -6,7 +6,6 @@
 -- kept across page turns and suspend/resume.
 
 Blitbuffer = require "ffi/blitbuffer"
-ButtonDialog = require "ui/widget/buttondialog"
 Device = require "device"
 Font = require "ui/font"
 Geom = require "ui/geometry"
@@ -155,54 +154,16 @@ Viewer = with InputContainer\extend
     UIManager\setDirty @, "full"
     true
 
-  .change_size = (kind, delta) =>
-    key = kind == "note" and Settings.NOTE_KEY or Settings.TEXT_KEY
-    current = kind == "note" and @note_scale or @text_scale
-    lo, hi = Settings.bounds key
-    value = max lo, min hi, current + delta
-    return true if value == current
-    if kind == "note"
-      @note_scale = value
-    else
-      @text_scale = value
-    Settings.save key, value
-    @apply_sizes!
-    @show_size_dialog!
-    true
-
-  .reset_sizes = =>
-    @note_scale = Settings.DEFAULT
-    @text_scale = Settings.DEFAULT
-    Settings.save Settings.NOTE_KEY, Settings.DEFAULT
-    Settings.save Settings.TEXT_KEY, Settings.DEFAULT
-    @apply_sizes!
-    @show_size_dialog!
-    true
-
-  -- Recreated on every change so its title shows the current percentages.
+  -- Both sizes live in one shared modal dialog (score_settings.show_dialog).
+  -- Applying it reopens the score, so the page reflects the new setting
+  -- immediately and stays visible behind the dialog.
   .show_size_dialog = =>
-    if @size_dialog
-      UIManager\close @size_dialog
-      @size_dialog = nil
-    @size_dialog = ButtonDialog\new
-      -- The viewer is a full-screen modal window: a non-modal dialog would be
-      -- stacked below it, never painted and never reached by a tap.
-      modal: true
-      title: "#{_("Note size")}: #{@note_scale} %  ·  #{_("Text size")}: #{@text_scale} %"
-      buttons: {
-        {
-          {text: _("Notes −"), callback: -> @change_size "note", -Settings.STEP}
-          {text: _("Notes +"), callback: -> @change_size "note", Settings.STEP}
-        }
-        {
-          {text: _("Text −"), callback: -> @change_size "text", -Settings.STEP}
-          {text: _("Text +"), callback: -> @change_size "text", Settings.STEP}
-        }
-        {
-          {text: _("Reset"), callback: -> @reset_sizes!}
-        }
-      }
-    UIManager\show @size_dialog
+    viewer = @
+    on_apply = (note, text) ->
+      viewer.note_scale = note
+      viewer.text_scale = text
+      viewer\apply_sizes!
+    @size_dialog = Settings.show_dialog on_apply, -> @size_dialog = nil
     true
 
   .turn = (delta) =>

@@ -2,7 +2,6 @@ local DataStorage = require("datastorage")
 local DocumentRegistry = require("document/documentregistry")
 local InfoMessage = require("ui/widget/infomessage")
 local PathChooser = require("ui/widget/pathchooser")
-local SpinWidget = require("ui/widget/spinwidget")
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local util = require("util")
@@ -87,20 +86,8 @@ do
       timeout = 10
     }))
   end
-  _with_0.show_scale_dialog = function(self, key, title)
-    local spin = SpinWidget:new({
-      title_text = title,
-      value = Settings.get(key),
-      value_min = Settings.min_for(key),
-      value_max = Settings.max_for(key),
-      value_step = Settings.STEP,
-      default_value = Settings.DEFAULT,
-      unit = "%",
-      callback = function(widget)
-        return Settings.save(key, widget.value)
-      end
-    })
-    return UIManager:show(spin)
+  _with_0.show_size_dialog = function(self)
+    return Settings.show_dialog()
   end
   _with_0.addToMainMenu = function(self, menu_items)
     menu_items.score_viewer = {
@@ -126,19 +113,9 @@ do
           end
         },
         {
-          text_func = function()
-            return tostring(_("Note size")) .. ": " .. tostring(Settings.get(Settings.NOTE_KEY)) .. " %"
-          end,
+          text = _("Note and text size"),
           callback = function()
-            return self:show_scale_dialog(Settings.NOTE_KEY, _("Note size"))
-          end
-        },
-        {
-          text_func = function()
-            return tostring(_("Text size")) .. ": " .. tostring(Settings.get(Settings.TEXT_KEY)) .. " %"
-          end,
-          callback = function()
-            return self:show_scale_dialog(Settings.TEXT_KEY, _("Text size"))
+            return self:show_size_dialog()
           end
         },
         {

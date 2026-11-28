@@ -1,5 +1,4 @@
 local Blitbuffer = require("ffi/blitbuffer")
-local ButtonDialog = require("ui/widget/buttondialog")
 local Device = require("device")
 local Font = require("ui/font")
 local Geom = require("ui/geometry")
@@ -192,81 +191,17 @@ do
     UIManager:setDirty(self, "full")
     return true
   end
-  _with_0.change_size = function(self, kind, delta)
-    local key = kind == "note" and Settings.NOTE_KEY or Settings.TEXT_KEY
-    local current = kind == "note" and self.note_scale or self.text_scale
-    local lo, hi = Settings.bounds(key)
-    local value = max(lo, min(hi, current + delta))
-    if value == current then
-      return true
-    end
-    if kind == "note" then
-      self.note_scale = value
-    else
-      self.text_scale = value
-    end
-    Settings.save(key, value)
-    self:apply_sizes()
-    self:show_size_dialog()
-    return true
-  end
-  _with_0.reset_sizes = function(self)
-    self.note_scale = Settings.DEFAULT
-    self.text_scale = Settings.DEFAULT
-    Settings.save(Settings.NOTE_KEY, Settings.DEFAULT)
-    Settings.save(Settings.TEXT_KEY, Settings.DEFAULT)
-    self:apply_sizes()
-    self:show_size_dialog()
-    return true
-  end
   _with_0.show_size_dialog = function(self)
-    if self.size_dialog then
-      UIManager:close(self.size_dialog)
-      self.size_dialog = nil
+    local viewer = self
+    local on_apply
+    on_apply = function(note, text)
+      viewer.note_scale = note
+      viewer.text_scale = text
+      return viewer:apply_sizes()
     end
-    self.size_dialog = ButtonDialog:new({
-      modal = true,
-      title = tostring(_("Note size")) .. ": " .. tostring(self.note_scale) .. " %  ·  " .. tostring(_("Text size")) .. ": " .. tostring(self.text_scale) .. " %",
-      buttons = {
-        {
-          {
-            text = _("Notes −"),
-            callback = function()
-              return self:change_size("note", -Settings.STEP)
-            end
-          },
-          {
-            text = _("Notes +"),
-            callback = function()
-              return self:change_size("note", Settings.STEP)
-            end
-          }
-        },
-        {
-          {
-            text = _("Text −"),
-            callback = function()
-              return self:change_size("text", -Settings.STEP)
-            end
-          },
-          {
-            text = _("Text +"),
-            callback = function()
-              return self:change_size("text", Settings.STEP)
-            end
-          }
-        },
-        {
-          {
-            text = _("Reset"),
-            callback = function()
-              return self:reset_sizes()
-            end
-          }
-        }
-      }
-    })
-    UIManager:show(self.size_dialog)
+    self.size_dialog = Settings.show_dialog(on_apply, function()
+      self.size_dialog = nil
+    end)
     return true
   end
   _with_0.turn = function(self, delta)

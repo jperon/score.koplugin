@@ -1,3 +1,6 @@
+local DoubleSpinWidget = require("ui/widget/doublespinwidget")
+local UIManager = require("ui/uimanager")
+local _ = require("gettext")
 local NOTE_KEY = "score_note_scale"
 local TEXT_KEY = "score_text_scale"
 local BASE_NOTE_SCALE = 0.7
@@ -42,7 +45,8 @@ M = {
     return lo
   end,
   max_for = function(key)
-    local _, hi = bounds(key)
+    local hi
+    _, hi = bounds(key)
     return hi
   end,
   get = function(key)
@@ -64,6 +68,42 @@ M = {
   end,
   text_factor = function()
     return M.get_text() / 100
+  end,
+  show_dialog = function(on_apply, on_close)
+    local dialog = DoubleSpinWidget:new({
+      modal = true,
+      title_text = _("Note and text size"),
+      left_text = _("Notes"),
+      right_text = _("Text"),
+      left_value = M.get(NOTE_KEY),
+      right_value = M.get(TEXT_KEY),
+      left_min = MIN_NOTE,
+      left_max = MAX_NOTE,
+      right_min = MIN_TEXT,
+      right_max = MAX_TEXT,
+      left_step = STEP,
+      right_step = STEP,
+      left_hold_step = STEP,
+      right_hold_step = STEP,
+      left_default = DEFAULT,
+      right_default = DEFAULT,
+      default_text = _("Reset"),
+      unit = "%",
+      ok_text = _("Apply"),
+      cancel_text = _("Close"),
+      ok_always_enabled = true,
+      keep_shown_on_apply = true,
+      callback = function(note, text)
+        note = M.save(NOTE_KEY, note)
+        text = M.save(TEXT_KEY, text)
+        if on_apply then
+          return on_apply(note, text)
+        end
+      end,
+      close_callback = on_close
+    })
+    UIManager:show(dialog)
+    return dialog
   end
 }
 return M

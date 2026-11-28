@@ -5,7 +5,6 @@ DataStorage = require "datastorage"
 DocumentRegistry = require "document/documentregistry"
 InfoMessage = require "ui/widget/infomessage"
 PathChooser = require "ui/widget/pathchooser"
-SpinWidget = require "ui/widget/spinwidget"
 UIManager = require "ui/uimanager"
 WidgetContainer = require "ui/widget/container/widgetcontainer"
 util = require "util"
@@ -79,17 +78,9 @@ Score = with WidgetContainer\extend
       modal: true
       timeout: 10
 
-  .show_scale_dialog = (key, title) =>
-    spin = SpinWidget\new
-      title_text: title
-      value: Settings.get key
-      value_min: Settings.min_for key
-      value_max: Settings.max_for key
-      value_step: Settings.STEP
-      default_value: Settings.DEFAULT
-      unit: "%"
-      callback: (widget) -> Settings.save key, widget.value
-    UIManager\show spin
+  -- Shared with the viewer: no viewer open, so applying only stores the sizes.
+  .show_size_dialog = =>
+    Settings.show_dialog!
 
   .addToMainMenu = (menu_items) =>
     menu_items.score_viewer =
@@ -100,12 +91,8 @@ Score = with WidgetContainer\extend
         {text: _("Example: Ode to Joy (ABC)"), callback: -> @open_score "#{@path}/samples/ode_to_joy.abc"}
         {text: _("Example: MusicXML"), callback: -> @open_score "#{@path}/samples/test_breaks_page.musicxml"}
         {
-          text_func: -> "#{_("Note size")}: #{Settings.get Settings.NOTE_KEY} %"
-          callback: -> @show_scale_dialog Settings.NOTE_KEY, _("Note size")
-        }
-        {
-          text_func: -> "#{_("Text size")}: #{Settings.get Settings.TEXT_KEY} %"
-          callback: -> @show_scale_dialog Settings.TEXT_KEY, _("Text size")
+          text: _("Note and text size")
+          callback: -> @show_size_dialog!
         }
         {text: _("About / version"), callback: -> @about!}
       }
