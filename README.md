@@ -15,9 +15,11 @@ Formats lus : `.mscz`, `.mscx`, `.musicxml`, `.xml`, `.mxl`, `.mei`, `.abc`,
 
 Le plugin parle au serveur par deux tubes (stdin/stdout ; stderr reste dans le
 journal KOReader). Protocole en lignes UTF-8 : `version`, `open <w> <h> <chemin>`,
-`page <n>`, `close`, `quit`. Une réponse `page` est suivie de exactement
-`w × h` octets bruts, lus directement dans `bb.data` (aucune chaîne Lua de
-480 Ko). `SIGPIPE` est ignoré, les lectures ont un délai maximal (30 s pour
+`page <n>`, `close`, `quit`. Une réponse `page` (`ok <octets> <H>`) est suivie
+de exactement `w × H` octets bruts, lus directement dans `bb.data` (aucune
+chaîne Lua de plusieurs Mo) ; `H` est la hauteur gravée de la page, au moins
+celle de l'écran. L'ancienne réponse `ok <octets>` reste acceptée et vaut
+`H = h`. `SIGPIPE` est ignoré, les lectures ont un délai maximal (30 s pour
 `open`, 10 s pour `page`) et le fils est toujours récolé avec `waitpid`. Si un
 processus meurt (veille, tube cassé, timeout), `reopen` relance le serveur et
 rouvre le même fichier aux mêmes dimensions ; une requête `page` réessaie une
@@ -27,8 +29,10 @@ fois automatiquement avant d'afficher une erreur.
 
 Dans KOReader : **Outils → Plus d'outils → Score viewer**, ou « Ouvrir avec… »
 depuis le gestionnaire de fichiers. Tap à droite / swipe à gauche : page
-suivante ; tap à gauche / swipe à droite : page précédente ; tap en haut ou
-touche Back : fermeture.
+suivante ; tap à gauche / swipe à droite : page précédente ; swipe vers le
+haut ou le bas : défilement vertical dans une page plus haute que l'écran
+(le décalage est conservé sur les pages suivantes) ; tap en haut ou touche
+Back : fermeture.
 
 À la mise en veille, le serveur est arrêté (la RAM est rendue) mais la dernière
 page reste affichée ; au réveil, le serveur est relancé, le fichier rouvert aux
