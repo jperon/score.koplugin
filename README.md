@@ -36,12 +36,15 @@ valeurs ne changent pas le document déjà ouvert : elles s'appliquent à tout
 
 ## Utilisation
 
-Dans KOReader : **Outils → Plus d'outils → Score viewer**, ou « Ouvrir avec… »
-depuis le gestionnaire de fichiers. Tap à droite / swipe à gauche : page
-suivante ; tap à gauche / swipe à droite : page précédente ; swipe vers le
-haut ou le bas : défilement vertical dans une page plus haute que l'écran
-(le décalage est conservé sur les pages suivantes) ; tap en haut ou touche
-Back : fermeture.
+Dans KOReader : **Outils → Plus d'outils → Score viewer**, ou un tap sur une
+partition dans le gestionnaire de fichiers ou l'historique. Le plugin se déclare
+fournisseur par défaut de ses extensions (réglage « Ouvrir avec… → Toujours ») ;
+les extensions qu'un moteur de KOReader revendique déjà (`.xml`) ne sont
+associées qu'au fichier ouvert, pour ne jamais lui voler le format. Tap à
+droite / swipe à gauche : page suivante ; tap à gauche / swipe à droite : page
+précédente ; swipe vers le haut ou le bas : défilement vertical dans une page
+plus haute que l'écran (le décalage est conservé sur les pages suivantes) ; tap
+en haut ou touche Back : fermeture.
 
 L'icône de réglages (ou un appui long) ouvre la taille des notes et des
 textes, mémorisée globalement. Son bouton « Part sizes… » n'apparaît que sur
@@ -55,6 +58,15 @@ page reste affichée ; au réveil, le serveur est relancé, le fichier rouvert a
 mêmes dimensions et la même page redessinée après un court `scheduleIn`. Si la
 reprise échoue, un message s'affiche et un tap relance la tentative, la vue
 restant ouverte.
+
+Chaque partition ouverte avec succès entre dans l'historique de KOReader
+(`frontend/readhistory.lua`), avec l'horodatage courant : elle apparaît dans
+**Historique** comme un livre, et la toucher la rouvre dans le lecteur de
+partitions (`DocumentRegistry` y résout le fournisseur déclaré par le plugin).
+Comme `reader.lua` ouvre le dernier fichier via `ReaderUI`, qui ignore les
+fournisseurs auxiliaires, le plugin laisse `lastfile` sur le dernier livre
+ordinaire de l'historique : démarrer « sur le dernier document » ne tombe pas
+sur « File is not supported ».
 
 ## Installation et construction
 
@@ -83,6 +95,11 @@ KOReader charge les `.lua`. Tests :
 SCORETK_ENGRAVE_SERVE=/chemin/scoretk-engrave-serve luajit test/score_engine_spec.lua
 test/smoke_emulateur.sh          # émulateur KOReader sous Xvfb uniquement
 ```
+
+Le test de fumée vérifie aussi que la partition ouverte entre dans
+l'historique de l'émulateur (`history.lua`), puis la rouvre depuis la première
+entrée de l'historique ; captures `historique.png` et
+`historique_rouverte.png` dans `OUT`.
 
 Les partitions de `samples/` ne servent qu'aux tests (`score_engine_spec.lua`
 les grave) et ne sont pas installées sur la liseuse ; `test_breaks_page.musicxml`
