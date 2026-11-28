@@ -9,16 +9,27 @@
 #           "suspend"    broadcast Suspend, vérifie qu'aucun moteur ne tourne
 #           "resume"     broadcast Resume, vérifie que le moteur revient
 #
+# La partition de test est ouverte SANS passer par le menu du plugin : reader.lua
+# est lancé sur samples/ (gestionnaire de fichiers), et un plugin de test demande
+# au gestionnaire d'ouvrir samples/test_breaks_page.musicxml exactement comme le
+# fait « Ouvrir avec… → Score viewer » (le plugin est un fournisseur auxiliaire).
+# Passer directement le fichier à reader.lua ne conviendrait pas :
+# ReaderUI:showReader ignore les fournisseurs auxiliaires et afficherait
+# « File is not supported ». Quand le script commence ses étapes, la partition
+# est donc DÉJÀ affichée : toute étape « click » est un geste sur la partition
+# (droite = page suivante, gauche = page précédente, haut = fermeture), jamais
+# une navigation dans les menus.
+#
 # Le script teste LE WORKTREE COURANT : il crée temporairement le lien
 # plugins/score.koplugin de l'émulateur vers lui, lance l'émulateur, puis
 # recherche Traceback / "attempt to" / "luajit:" dans le journal. Code de sortie
-# 0 = rien trouvé, 1 = erreur Lua, 2 = l'émulateur n'a pas démarré.
+# 0 = rien trouvé, 1 = erreur Lua, 2 = l'émulateur n'a pas démarré ou la
+# partition ne s'est pas ouverte.
 # Le lien est TOUJOURS rétabli (trap EXIT INT TERM), y compris en cas d'échec.
 # Aucune capture n'est écrite en dehors de tmp/ du worktree (par défaut).
 #
 # Variables : KOROOT (checkout KOReader), OUT (sortie), DISPLAY_NUM (98),
-# SMOKE_W / SMOKE_H (800x1100), SMOKE_NAV="x,y;x,y;..." remplace la navigation
-# par défaut jusqu'à l'ouverture de l'échantillon MusicXML.
+# SMOKE_W / SMOKE_H (800x1100).
 # SCORETK_ENGRAVE_SERVE : exécutable hôte à utiliser (par défaut le debug build
 # de scoretk). L'exécutable musl statique reste dans bin/ du plugin sur la Kobo.
 #
@@ -51,6 +62,11 @@ if [ ! -x "$SRV" ]; then
   echo "ÉCHEC : serveur scoretk introuvable ou non exécutable ($SRV)" >&2
   exit 2
 fi
+SAMPLE="$HERE/samples/test_breaks_page.musicxml"
+if [ ! -f "$SAMPLE" ]; then
+  echo "ÉCHEC : partition de test introuvable ($SAMPLE)" >&2
+  exit 2
+fi
 if [ -e "$LINK" ] && [ ! -L "$LINK" ]; then
   echo "ÉCHEC : $LINK est un répertoire réel, refus de l'écraser" >&2
   exit 2
@@ -76,23 +92,28 @@ trap restore EXIT INT TERM
 ln -sfn "$HERE" "$LINK"
 
 # Plugin DE TEST UNIQUEMENT : diffuse Suspend/Resume quand le script touche un
-# fichier de $CTRL. L'émulateur n'a pas de broadcast natif accessible (F2 ne
-# fait que montrer l'écran de veille), ce plugin disparaît avec le trap.
+# fichier de $CTRL, et ouvre la partition de $SCORETK_SMOKE_OPEN dès que le
+# gestionnaire de fichiers existe. L'émulateur n'a pas de broadcast natif
+# accessible (F2 ne fait que montrer l'écran de veille), et ouvrir par le menu
+# ne servirait plus de rien. Ce plugin disparaît avec le trap.
 mkdir -p "$TESTPLUG"
 cat > "$TESTPLUG/_meta.lua" <<'META'
 return {
   name = "zzscoretest",
   fullname = "Score smoke test",
-  description = "Broadcasts Suspend/Resume on control files (tests only)",
+  description = "Broadcasts Suspend/Resume and opens a score (tests only)",
 }
 META
 cat > "$TESTPLUG/main.lua" <<'PLUG'
 local Event = require("ui/event")
+local FileManager = require("apps/filemanager/filemanager")
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local Test = WidgetContainer:extend{ name = "zzscoretest" }
 local ctrl = os.getenv("SCORETK_SMOKE_CTRL")
+local open_path = os.getenv("SCORETK_SMOKE_OPEN")
 function Test:init()
+  self.opened = false
   self.poll = function()
     for _, name in ipairs({ "suspend", "resume" }) do
       local path = ctrl .. "/" .. name
@@ -102,6 +123,13 @@ function Test:init()
         os.remove(path)
         UIManager:broadcastEvent(Event:new(name == "suspend" and "Suspend" or "Resume"))
       end
+    end
+    -- Le gestionnaire n'existe qu'une fois l'interface construite. Même appel
+    -- que « Ouvrir avec… → Score viewer » : fournisseur auxiliaire du fichier.
+    local fm = FileManager.instance
+    if open_path and not self.opened and fm and fm["score"] then
+      self.opened = true
+      fm["score"]:openFile(open_path)
     end
     UIManager:scheduleIn(0.2, self.poll)
   end
@@ -148,8 +176,26 @@ setsid nice -n 19 ionice -c3 prlimit --as=3000000000 env PATH="$WPATH:$PATH" LC_
   EMULATE_READER_W=${SMOKE_W:-800} EMULATE_READER_H=${SMOKE_H:-1100} EMULATE_READER_DPI=160 \
   LD_LIBRARY_PATH="$SDL_LIB:${LD_LIBRARY_PATH:-}" \
   SCORETK_ENGRAVE_SERVE="$SRV" SCORETK_SMOKE_CTRL="$CTRL" \
-  sh -c 'cd "$1" && exec ./luajit reader.lua -d "$2"' sh "$EMU" "$HOME" >"$LOG" 2>&1 &
+  SCORETK_SMOKE_OPEN="$SAMPLE" \
+  sh -c 'cd "$1" && exec ./luajit reader.lua -d "$2"' sh "$EMU" "$HERE/samples" >"$LOG" 2>&1 &
 EPID=$!
+
+# Vrai si un serveur scoretk DESCEND DE NOTRE émulateur tourne encore.
+engine_running() {
+  for p in $(pgrep -f "$SRV" 2>/dev/null); do
+    cur=$p
+    hop=0
+    while [ $hop -lt 6 ]; do
+      ppid=$(ps -o ppid= -p "$cur" 2>/dev/null | tr -d ' ')
+      [ -z "$ppid" ] && break
+      [ "$ppid" = "$EPID" ] && return 0
+      [ "$ppid" = "1" ] && break
+      cur=$ppid
+      hop=$((hop+1))
+    done
+  done
+  return 1
+}
 
 # Attend le premier rafraîchissement (max 120 s).
 i=0
@@ -163,22 +209,20 @@ if ! grep -q "refresh on logical rectangle" "$LOG"; then
   echo "ÉCHEC : l'émulateur n'a pas démarré (journal : $LOG)"; tail -15 "$LOG"; exit 2
 fi
 
-# Vrai si un serveur scoretk DESCEND DE NOTRE émulateur tourne encore.
-engine_running() {
-  for p in $(pgrep -f "$SRV" 2>/dev/null); do
-    cur=$p
-    i=0
-    while [ $i -lt 6 ]; do
-      ppid=$(ps -o ppid= -p "$cur" 2>/dev/null | tr -d ' ')
-      [ -z "$ppid" ] && break
-      [ "$ppid" = "$EPID" ] && return 0
-      [ "$ppid" = "1" ] && break
-      cur=$ppid
-      i=$((i+1))
-    done
-  done
-  return 1
-}
+# Le plugin de test ouvre la partition : attendre que son moteur tourne, signe
+# que la gravure a démarré et que la page est à l'écran (max 60 s).
+i=0
+while [ $i -lt 60 ]; do
+  engine_running && break
+  grep -q "luajit:" "$LOG" 2>/dev/null && break
+  sleep 1; i=$((i+1))
+done
+if ! engine_running; then
+  echo "ÉCHEC : la partition ne s'est pas ouverte (journal : $LOG)" >&2
+  tail -20 "$LOG"
+  exit 2
+fi
+sleep 2
 
 for w in $(xdotool search --onlyvisible --name . 2>/dev/null); do xdotool windowmove $w 0 34; done
 sleep 2
@@ -190,22 +234,7 @@ click() {
   NAV=$(( ${NAV:-0} + 1 ))
   import -window root "$OUT/nav$NAV.png" 2>/dev/null
 }
-if [ -n "${SMOKE_NAV:-}" ]; then
-  OLDIFS=$IFS; IFS=';'
-  for xy in $SMOKE_NAV; do
-    IFS=$OLDIFS; click "${xy%,*}" "${xy#*,}"; IFS=';'
-  done
-  IFS=$OLDIFS
-else
-  click 400 50       # menu
-  click 250 70       # onglet Outils
-  click 500 823      # page 2 de l'onglet Outils
-  click 150 180      # More tools
-  click 495 825      # page 2 de More tools
-  click 495 825      # page 3 de More tools
-  click 150 139      # Score viewer
-  click 200 248      # Example: MusicXML
-fi
+# Aucune navigation de menu ici : la partition est déjà ouverte (voir l'en-tête).
 
 run_step() {
   set -- $1
