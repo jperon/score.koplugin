@@ -408,8 +408,9 @@ do
       ok_always_enabled = true,
       callback = function(spin)
         settings.overlap_value = M.save_overlap(spin.value)
-        if settings.on_overlap then
-          settings:on_overlap(settings.overlap_value)
+        local cb = settings.on_overlap
+        if cb then
+          cb(settings.overlap_value)
         end
         return settings:build(settings.left_widget:getValue(), settings.right_widget:getValue())
       end,
