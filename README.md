@@ -46,6 +46,11 @@ précédente ; swipe vers le haut ou le bas : défilement vertical dans une page
 plus haute que l'écran (le décalage est conservé sur les pages suivantes) ; tap
 en haut ou touche Back : fermeture.
 
+Le bouton « Rotate 90° » du dialogue de réglages tourne la vue d'un quart de
+tour dans le sens horaire à chaque appui, réouvre la partition aux nouvelles
+dimensions et mémorise le mode (`score_rotation`) pour les prochaines
+ouvertures ; à la fermeture, KOReader retrouve son mode de rotation initial.
+
 L'icône de réglages (ou un appui long) ouvre la taille des notes et des
 textes, mémorisée globalement. Son bouton « Part sizes… » n'apparaît que sur
 une partition ouverte : il liste les parties du fichier (« nom — 70 % ») et
