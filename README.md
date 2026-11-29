@@ -53,9 +53,11 @@ en haut ou touche Back : fermeture.
 
 Le bas de l'écran affiche l'emplacement en mesures (« 12 / 64 »), une fine barre
 de progression (remplie selon la dernière mesure de la page) et l'icône de
-réglages. Toucher la bande du bas masque ou réaffiche ces trois éléments
-ensemble (`score_footer_visible`) sans tourner la page ; l'appui long ouvre
-toujours les réglages.
+réglages. Quand la barre est visible, un appui court dessus saute à la mesure
+visée (position × total, arrondie au maximum) et un appui long masque la bande ;
+quand elle est masquée, un appui court la réaffiche et un appui long ouvre les
+réglages. L'icône garde son rôle, la visibilité est mémorisée dans
+`score_footer_visible`.
 
 Le bouton « Overlap: N » du dialogue de réglages ouvre un SpinWidget de 0 à 4 (défaut 0) : à la validation, le choix est mémorisé (`score_overlap`), la partition est rouverte et la page courante bornée au nouveau nombre de pages.
 Chaque page reprend alors en haut les N derniers systèmes de la page précédente — pratique pour les tournes ; une page à un seul système ne répète rien.
