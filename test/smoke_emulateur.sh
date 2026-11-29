@@ -821,16 +821,16 @@ run_step() {
       fi
       xdotool mousemove "$FX75" "$FY75" click 1
       sleep 2
-      NAV=$(footer_read)
-      set -- $NAV
+      AFTER_SEEK=$(footer_read)
+      set -- $AFTER_SEEK
       NAVPAGE=$3; NAVFIRST=${14}; NAVLAST=${15}
       if [ "$NAVPAGE" != "$EXP" ] || [ "$NAVPAGE" = "$PARKPAGE" ]; then
-        echo "ÉCHEC : recherche à 75 % : page $PARKPAGE -> $NAVPAGE, attendue $EXP ($NAV)" >&2
+        echo "ÉCHEC : recherche à 75 % : page $PARKPAGE -> $NAVPAGE, attendue $EXP ($AFTER_SEEK)" >&2
         exit 1
       fi
       if [ "$TOTAL" -gt 0 ]; then
         if [ "$NAVFIRST" -gt "$TARGET" ] || [ "$NAVLAST" -lt "$TARGET" ]; then
-          echo "ÉCHEC : mesure $TARGET hors de la page $NAVPAGE ($NAVFIRST/$NAVLAST) ($NAV)" >&2
+          echo "ÉCHEC : mesure $TARGET hors de la page $NAVPAGE ($NAVFIRST/$NAVLAST) ($AFTER_SEEK)" >&2
           exit 1
         fi
       fi
