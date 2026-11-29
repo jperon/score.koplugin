@@ -13,6 +13,10 @@
 #                        nouvelles dimensions (largeur/hauteur échangées)
 #           "overlap"    règle le recouvrement à 1 via le bouton du dialogue et
 #                        vérifie que le nombre de pages augmente après réouverture
+#           "sizes"      règle les sélecteurs du dialogue à 60/60, presse le vrai
+#                        bouton Apply et vérifie les réglages sauvegardés, les
+#                        échelles du visualiseur et la page regravée (puis remet
+#                        100/100)
 #           "dialog"     laisse le dialogue de réglages ouvert (capture)
 #           "close"      ferme le lecteur de partitions, vérifie que le moteur part
 #           "history"    affiche l'historique puis touche sa première entrée,
@@ -254,6 +258,68 @@ local function overlap_via_dialog(viewer)
   if dlg then dlg:onClose() end
 end
 
+-- Presse le bouton « Apply » du dialogue, exactement comme un tap le ferait.
+local function click_apply(dlg)
+  local buttons = dlg and dlg.button_table and dlg.button_table.buttons
+  if buttons then
+    for _, row in ipairs(buttons) do
+      for _, cell in ipairs(row) do
+        if cell.text == "Apply" and cell.callback then
+          cell.callback()
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+-- Change un sélecteur via son widget, comme la saisie utilisateur du
+-- NumberPickerWidget : value puis update(), ce qui appelle son callback et
+-- reconstruit le dialogue (les widgets sont donc relus à chaque fois).
+local function set_picker(dlg, side, value)
+  local picker = side == "left" and dlg.left_widget or dlg.right_widget
+  if not picker then return false end
+  picker.value = value
+  picker:update()
+  picker = side == "left" and dlg.left_widget or dlg.right_widget
+  return picker ~= nil and picker:getValue() == value
+end
+
+-- Ouvre le dialogue du visualiseur, règle notes/texte à 60/60, presse Apply,
+-- puis écrit l'état observé. Apply laisse le dialogue ouvert : on remet 100/100
+-- par le même bouton avant de le fermer, pour ne pas polluer les autres étapes.
+local function sizes_via_dialog(viewer)
+  local before_pages = viewer.pages or -1
+  local before_h = viewer.page_h or -1
+  local before_buffer = viewer.buffer
+  viewer:show_size_dialog()
+  local dlg = viewer.size_dialog
+  local left_ok = set_picker(dlg, "left", 60)
+  local right_ok = set_picker(dlg, "right", 60)
+  local clicked = click_apply(dlg)
+  local f = io.open(ctrl .. "/sizes_state", "w")
+  if f then
+    f:write(string.format(
+      "clicked=%s left=%s right=%s saved=%s/%s scales=%s/%s pages=%s/%s heights=%s/%s reengraved=%s\n",
+      tostring(clicked and left_ok and right_ok),
+      tostring(dlg.left_widget and dlg.left_widget:getValue() or -1),
+      tostring(dlg.right_widget and dlg.right_widget:getValue() or -1),
+      tostring(G_reader_settings:readSetting(Settings.NOTE_KEY)),
+      tostring(G_reader_settings:readSetting(Settings.TEXT_KEY)),
+      tostring(viewer.note_scale), tostring(viewer.text_scale),
+      tostring(before_pages), tostring(viewer.pages),
+      tostring(before_h), tostring(viewer.page_h),
+      tostring(before_buffer ~= nil and viewer.buffer ~= nil
+        and viewer.buffer ~= before_buffer)))
+    f:close()
+  end
+  set_picker(dlg, "left", 100)
+  set_picker(dlg, "right", 100)
+  click_apply(dlg)
+  if dlg then dlg:onClose() end
+end
+
 -- Point à toucher pour ouvrir la première entrée de l'historique, dans le
 -- repère de l'émulateur (le script ajoute le décalage de la fenêtre). Le menu
 -- peut être une liste ou la mosaïque de CoverBrowser : on part du premier
@@ -291,7 +357,7 @@ end
 function Test:init()
   self.opened = false
   self.poll = function()
-    for _, name in ipairs({ "suspend", "resume", "rotate", "overlap", "close", "dialog" }) do
+    for _, name in ipairs({ "suspend", "resume", "rotate", "overlap", "sizes", "close", "dialog" }) do
       local path = ctrl .. "/" .. name
       local f = io.open(path, "r")
       if f then
@@ -303,6 +369,9 @@ function Test:init()
         elseif name == "overlap" then
           local viewer = find_viewer()
           if viewer then overlap_via_dialog(viewer) end
+        elseif name == "sizes" then
+          local viewer = find_viewer()
+          if viewer then sizes_via_dialog(viewer) end
         elseif name == "dialog" then
           local viewer = find_viewer()
           if viewer then viewer:show_size_dialog() end
@@ -550,6 +619,41 @@ run_step() {
       echo "OK : recouvrement 1 appliqué via le dialogue, pages $BEFORE -> $AFTER"
       import -window root "$OUT/overlap.png"
       ;;
+    sizes)
+      # Le plugin de test règle les deux sélecteurs à 60/60, presse le bouton
+      # « Apply » du dialogue et écrit l'état avant/après dans sizes_state.
+      rm -f "$CTRL/sizes_state"
+      touch "$CTRL/sizes"
+      sleep 5
+      if [ ! -s "$CTRL/sizes_state" ]; then
+        echo "ÉCHEC : réglage des tailles non déclenché (état absent)" >&2
+        exit 1
+      fi
+      set -- $(cat "$CTRL/sizes_state")
+      CLICKED=${1#*=}; LEFT=${2#*=}; RIGHT=${3#*=}; SAVED=${4#*=}
+      SCALES=${5#*=}; PAGES=${6#*=}; HEIGHTS=${7#*=}; REENGRAVED=${8#*=}
+      SAVED_NOTE=${SAVED%%/*}; SAVED_TEXT=${SAVED##*/}
+      SCALE_NOTE=${SCALES%%/*}; SCALE_TEXT=${SCALES##*/}
+      H_BEFORE=${HEIGHTS%%/*}; H_AFTER=${HEIGHTS##*/}
+      if [ "$CLICKED" != "true" ] || [ "$LEFT" != "60" ] || [ "$RIGHT" != "60" ]; then
+        echo "ÉCHEC : sélecteurs ou bouton Apply introuvables ($*)" >&2
+        exit 1
+      fi
+      if [ "$SAVED_NOTE" != "60" ] || [ "$SAVED_TEXT" != "60" ]; then
+        echo "ÉCHEC : tailles non sauvegardées dans G_reader_settings ($*)" >&2
+        exit 1
+      fi
+      if [ "$SCALE_NOTE" != "60" ] || [ "$SCALE_TEXT" != "60" ]; then
+        echo "ÉCHEC : échelles du visualiseur non appliquées ($*)" >&2
+        exit 1
+      fi
+      if [ "$REENGRAVED" != "true" ]; then
+        echo "ÉCHEC : page non regravée après Apply ($*)" >&2
+        exit 1
+      fi
+      echo "OK : 60/60 appliqué via Apply, enregistré, page regravée ${H_BEFORE} -> ${H_AFTER} px"
+      import -window root "$OUT/sizes.png"
+      ;;
     close)
       # Fermeture via onClose (indépendante de l'orientation courante) : on
       # vérifie aussi que le mode de KOReader d'avant ouverture est restauré.
@@ -605,7 +709,7 @@ run_step() {
 }
 if [ "$#" -eq 0 ]; then
   set -- "click 650 600" "shot page_suivante" "rotate" "shot apres_rotation" \
-       "overlap" "shot apres_overlap" \
+       "overlap" "shot apres_overlap" "sizes" "shot apres_sizes" \
        "suspend" "resume" "shot apres_reveil" "click 150 600" \
        "shot page_precedente" "close" "history"
 fi
