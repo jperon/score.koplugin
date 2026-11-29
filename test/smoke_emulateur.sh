@@ -21,6 +21,9 @@
 #           "close"      ferme le lecteur de partitions, vérifie que le moteur part
 #           "history"    affiche l'historique puis touche sa première entrée,
 #                        vérifie que la partition se rouvre dans le lecteur
+#           "footer"     touche deux fois le milieu de la bande du bas et
+#                        vérifie que barre, indication et icône se masquent et
+#                        se réaffichent ensemble, sans changer de page
 #
 # La partition de test est ouverte SANS passer par le menu du plugin : reader.lua
 # est lancé sur samples/ (gestionnaire de fichiers), et un plugin de test demande
@@ -151,6 +154,24 @@ local function viewer_state(viewer)
     viewer.w or -1, viewer.h or -1, viewer.open_w or -1, viewer.open_h or -1,
     bb and bb.w or -1, bb and bb.h or -1, viewer.page_h or -1,
     Screen:getRotationMode())
+end
+
+-- État du pied de page et point à toucher, calculés depuis le widget (l'étape
+-- « rotate » peut changer l'orientation). La fenêtre Xvfb est décalée de 34 px
+-- en y : on ajoute ce décalage aux coordonnées du repère de l'émulateur.
+local function write_footer_state(viewer, path)
+  local fh = viewer:footer_height()
+  local x = math.floor((viewer.dimen and viewer.dimen.x or 0) + viewer.w / 2)
+  local y = math.floor((viewer.dimen and viewer.dimen.y or 0)
+    + viewer.h - fh / 2 + 34)
+  local f = io.open(path, "w")
+  if f then
+    f:write(string.format("%s %s %s %d %d\n",
+      tostring(viewer.footer_visible),
+      tostring(G_reader_settings:readSetting(Settings.FOOTER_KEY)),
+      tostring(viewer.page), x, y))
+    f:close()
+  end
 end
 
 -- Ouvre le dialogue du visualiseur et appuie sur son bouton de rotation :
@@ -357,7 +378,7 @@ end
 function Test:init()
   self.opened = false
   self.poll = function()
-    for _, name in ipairs({ "suspend", "resume", "rotate", "overlap", "sizes", "close", "dialog" }) do
+    for _, name in ipairs({ "suspend", "resume", "rotate", "overlap", "sizes", "close", "dialog", "footer_reset", "footer_state" }) do
       local path = ctrl .. "/" .. name
       local f = io.open(path, "r")
       if f then
@@ -375,6 +396,15 @@ function Test:init()
         elseif name == "dialog" then
           local viewer = find_viewer()
           if viewer then viewer:show_size_dialog() end
+        elseif name == "footer_reset" then
+          local viewer = find_viewer()
+          if viewer then
+            viewer.footer_visible = Settings.save_footer_visible(true)
+            UIManager:setDirty(viewer, "ui")
+          end
+        elseif name == "footer_state" then
+          local viewer = find_viewer()
+          if viewer then write_footer_state(viewer, ctrl .. "/footer_state_out") end
         elseif name == "close" then
           local viewer = find_viewer()
           local original = viewer and viewer.original_rotation or -1
@@ -535,6 +565,16 @@ click() {
   NAV=$(( ${NAV:-0} + 1 ))
   import -window root "$OUT/nav$NAV.png" 2>/dev/null
 }
+# Lit l'état du pied de page écrit par le plugin de test : widget, réglage,
+# page courante, puis coordonnées du milieu de la bande (repère racine).
+footer_read() {
+  rm -f "$CTRL/footer_state_out"
+  touch "$CTRL/footer_state"
+  i=0
+  while [ ! -s "$CTRL/footer_state_out" ] && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done
+  cat "$CTRL/footer_state_out" 2>/dev/null
+}
+
 # Aucune navigation de menu ici : la partition est déjà ouverte (voir l'en-tête).
 
 run_step() {
@@ -654,6 +694,43 @@ run_step() {
       echo "OK : 60/60 appliqué via Apply, enregistré, page regravée ${H_BEFORE} -> ${H_AFTER} px"
       import -window root "$OUT/sizes.png"
       ;;
+    footer)
+      # Le plugin remet l'état à visible, puis on touche deux fois le milieu de
+      # la bande du bas comme le ferait le doigt : les trois éléments du pied
+      # disparaissent et reviennent ensemble, la page ne change pas.
+      touch "$CTRL/footer_reset"
+      sleep 1
+      BEFORE=$(footer_read)
+      if [ -z "$BEFORE" ]; then
+        echo "ÉCHEC : état du pied de page illisible" >&2
+        exit 1
+      fi
+      set -- $BEFORE
+      BV=$1; BS=$2; BP=$3; FX=$4; FY=$5
+      if [ "$BV" != "true" ] || [ "$BS" != "true" ]; then
+        echo "ÉCHEC : pied de page initial masqué ($BEFORE)" >&2
+        exit 1
+      fi
+      xdotool mousemove "$FX" "$FY" click 1
+      sleep 2
+      HIDDEN=$(footer_read)
+      set -- $HIDDEN
+      if [ "$1" != "false" ] || [ "$2" != "false" ] || [ "$3" != "$BP" ]; then
+        echo "ÉCHEC : bascule vers masqué échouée ($BEFORE -> $HIDDEN)" >&2
+        exit 1
+      fi
+      import -window root "$OUT/footer_hidden.png"
+      xdotool mousemove "$FX" "$FY" click 1
+      sleep 2
+      SHOWN=$(footer_read)
+      set -- $SHOWN
+      if [ "$1" != "true" ] || [ "$2" != "true" ] || [ "$3" != "$BP" ]; then
+        echo "ÉCHEC : bascule vers visible échouée ($HIDDEN -> $SHOWN)" >&2
+        exit 1
+      fi
+      echo "OK : pied de page masqué puis visible au tap ($FX,$FY), page $BP inchangée"
+      import -window root "$OUT/footer_visible.png"
+      ;;
     close)
       # Fermeture via onClose (indépendante de l'orientation courante) : on
       # vérifie aussi que le mode de KOReader d'avant ouverture est restauré.
@@ -709,7 +786,8 @@ run_step() {
 }
 if [ "$#" -eq 0 ]; then
   set -- "click 650 600" "shot page_suivante" "rotate" "shot apres_rotation" \
-       "overlap" "shot apres_overlap" "sizes" "shot apres_sizes" \
+       "overlap" "shot apres_overlap" "footer" \
+       "sizes" "shot apres_sizes" \
        "suspend" "resume" "shot apres_reveil" "click 150 600" \
        "shot page_precedente" "close" "history"
 fi
