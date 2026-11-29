@@ -54,7 +54,7 @@ en haut ou touche Back : fermeture.
 Le bas de l'écran affiche l'emplacement en mesures (« 12 / 64 »), une fine barre
 de progression (remplie selon la dernière mesure de la page) et l'icône de
 réglages. Quand la barre est visible, un appui court dessus saute à la mesure
-visée (position × total, arrondie au maximum) et un appui long masque la bande ;
+visée (position × total, arrondie à l'entier supérieur) et un appui long masque la bande ;
 quand elle est masquée, un appui court la réaffiche et un appui long ouvre les
 réglages. L'icône garde son rôle, la visibilité est mémorisée dans
 `score_footer_visible`.

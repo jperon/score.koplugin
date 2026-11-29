@@ -578,7 +578,8 @@ do
       if rect and rect.w > 0 then
         ratio = (px - rect.x) / rect.w
       end
-      return self:go_to_ratio(max(0, min(1, ratio)))
+      self:go_to_ratio(max(0, min(1, ratio)))
+      return true
     end
     if px < self.w / 2 then
       return self:turn(-1)

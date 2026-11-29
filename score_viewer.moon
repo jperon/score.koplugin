@@ -493,7 +493,8 @@ Viewer = with InputContainer\extend
       ratio = 0
       if rect and rect.w > 0
         ratio = (px - rect.x) / rect.w
-      return @go_to_ratio(max 0, min 1, ratio)
+      @go_to_ratio(max 0, min 1, ratio)
+      return true
     return @turn(-1) if px < @w / 2
     @turn 1
 
