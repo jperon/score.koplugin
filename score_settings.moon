@@ -1,5 +1,5 @@
--- Persistent note/text size percentages, per-file part sizes and the viewer's
--- rotation mode, stored in G_reader_settings.
+-- Persistent note/text size percentages, per-file part sizes, the viewer's
+-- rotation mode and the number of overlapping systems, stored in G_reader_settings.
 --
 -- Values are integers in percent of the scoretk default size. Note and text
 -- sizes have their own bounds; the note percentage is also multiplied by
@@ -34,6 +34,7 @@ NOTE_KEY = "score_note_scale"
 TEXT_KEY = "score_text_scale"
 PARTS_KEY = "score_part_sizes"
 ROTATION_KEY = "score_rotation"
+OVERLAP_KEY = "score_overlap"
 -- 100 % of the note setting means 0.7 on the engine side: the printed note
 -- size is too large on an e-reader.
 BASE_NOTE_SCALE = 0.7
@@ -45,6 +46,12 @@ PART_MIN = 10
 PART_MAX = 300
 PART_STEP = 10
 DEFAULT = 100
+-- The engine accepts 0..8, but repeating more than four systems is of no use
+-- on an e-reader screen.
+OVERLAP_MIN = 0
+OVERLAP_MAX = 4
+OVERLAP_STEP = 1
+OVERLAP_DEFAULT = 0
 
 -- The four canonical modes, in clockwise order, as defined by
 -- base/ffi/framebuffer.lua (DEVICE_ROTATED_UPRIGHT / _CLOCKWISE /
@@ -77,6 +84,11 @@ clamp_part = (value) ->
   return DEFAULT unless value
   math.max PART_MIN, math.min PART_MAX, math.floor value
 
+clamp_overlap = (value) ->
+  value = tonumber value
+  return OVERLAP_DEFAULT unless value
+  math.max OVERLAP_MIN, math.min OVERLAP_MAX, math.floor value
+
 -- Whole saved map: path → { [index string] = percent }. readSetting returns the
 -- live table, so save_part_size edits it in place and writes it back after
 -- removing empty entries.
@@ -101,6 +113,15 @@ save_rotation = (mode) ->
   G_reader_settings\saveSetting ROTATION_KEY, mode
   G_reader_settings\flush!
   mode
+
+get_overlap = ->
+  clamp_overlap G_reader_settings\readSetting OVERLAP_KEY
+
+save_overlap = (value) ->
+  value = clamp_overlap value
+  G_reader_settings\saveSetting OVERLAP_KEY, value
+  G_reader_settings\flush!
+  value
 
 local ^  -- forward declare M for the dialogs below
 
@@ -208,6 +229,12 @@ SettingsDialog = with FocusManager\extend
       }
     table.insert buttons, {
       {
+        text: string.format(_("Overlap: %d"), @overlap_value or OVERLAP_DEFAULT)
+        callback: -> @show_overlap!
+      }
+    }
+    table.insert buttons, {
+      {
         text: @cancel_text
         callback: -> @onClose!
       }
@@ -283,6 +310,9 @@ SettingsDialog = with FocusManager\extend
     offset.x ~= 0 or offset.y ~= 0
 
   .onCloseWidget = =>
+    if @overlap_dialog
+      UIManager\close @overlap_dialog
+      @overlap_dialog = nil
     UIManager\setDirty nil, ->
       "ui", @widget_frame.dimen
 
@@ -310,10 +340,36 @@ SettingsDialog = with FocusManager\extend
     @on_rotate!
     @build @left_widget\getValue!, @right_widget\getValue!
 
+  -- Overlap is a separate modal SpinWidget: Apply saves it, asks the viewer
+  -- to reopen the score and refreshes the button label here.
+  .show_overlap = =>
+    settings = @
+    dialog = SpinWidget\new
+      modal: true
+      title_text: _("Overlapping systems")
+      value: @overlap_value or OVERLAP_DEFAULT
+      value_min: OVERLAP_MIN
+      value_max: OVERLAP_MAX
+      value_step: OVERLAP_STEP
+      value_hold_step: OVERLAP_STEP
+      default_value: OVERLAP_DEFAULT
+      ok_text: _("Apply")
+      cancel_text: _("Close")
+      ok_always_enabled: true
+      callback: (spin) ->
+        settings.overlap_value = M.save_overlap spin.value
+        settings\on_overlap settings.overlap_value if settings.on_overlap
+        settings\build settings.left_widget\getValue!, settings.right_widget\getValue!
+      close_callback: -> @overlap_dialog = nil
+    @overlap_dialog = dialog
+    UIManager\show dialog
+    dialog
+
 M = {
-  :NOTE_KEY, :TEXT_KEY, :PARTS_KEY, :ROTATION_KEY, :BASE_NOTE_SCALE, :STEP, :DEFAULT
+  :NOTE_KEY, :TEXT_KEY, :PARTS_KEY, :ROTATION_KEY, :OVERLAP_KEY, :BASE_NOTE_SCALE, :STEP, :DEFAULT
   :MIN_NOTE, :MAX_NOTE, :MIN_TEXT, :MAX_TEXT
   :PART_MIN, :PART_MAX, :PART_STEP
+  :OVERLAP_MIN, :OVERLAP_MAX, :OVERLAP_STEP, :OVERLAP_DEFAULT
 
   bounds: bounds
 
@@ -332,6 +388,9 @@ M = {
   get_rotation: get_rotation
   next_rotation: next_rotation
   save_rotation: save_rotation
+
+  get_overlap: get_overlap
+  save_overlap: save_overlap
 
   save: (key, value) ->
     value = clamp key, value
@@ -439,7 +498,8 @@ M = {
   -- the clamped values, `on_close` runs when the dialog is dismissed.
   -- `part_ctx` (optional) adds the "Part sizes…" button; it is nil from the
   -- menu, where no score is open. `rotate_ctx` (optional) adds "Rotate 90°".
-  show_dialog: (on_apply, on_close, part_ctx, rotate_ctx) ->
+  -- `overlap_ctx` (optional) asks the viewer to reopen on overlap changes.
+  show_dialog: (on_apply, on_close, part_ctx, rotate_ctx, overlap_ctx) ->
     opts = {
       -- The viewer is a full-screen modal window: a non-modal dialog would be
       -- stacked below it, never painted and never reached by a tap.
@@ -466,6 +526,8 @@ M = {
       close_callback: on_close
       part_ctx: part_ctx
       on_rotate: rotate_ctx and rotate_ctx.on_rotate
+      overlap_value: M.get_overlap!
+      on_overlap: overlap_ctx and overlap_ctx.on_overlap
       callback: (note, text) ->
         note = M.save NOTE_KEY, note
         text = M.save TEXT_KEY, text

@@ -24,6 +24,7 @@ local NOTE_KEY = "score_note_scale"
 local TEXT_KEY = "score_text_scale"
 local PARTS_KEY = "score_part_sizes"
 local ROTATION_KEY = "score_rotation"
+local OVERLAP_KEY = "score_overlap"
 local BASE_NOTE_SCALE = 0.7
 local MIN_NOTE = 10
 local MAX_NOTE = 400
@@ -33,6 +34,10 @@ local PART_MIN = 10
 local PART_MAX = 300
 local PART_STEP = 10
 local DEFAULT = 100
+local OVERLAP_MIN = 0
+local OVERLAP_MAX = 4
+local OVERLAP_STEP = 1
+local OVERLAP_DEFAULT = 0
 local ROTATION_MODES = {
   Screen.DEVICE_ROTATED_UPRIGHT,
   Screen.DEVICE_ROTATED_CLOCKWISE,
@@ -64,6 +69,14 @@ clamp_part = function(value)
     return DEFAULT
   end
   return math.max(PART_MIN, math.min(PART_MAX, math.floor(value)))
+end
+local clamp_overlap
+clamp_overlap = function(value)
+  value = tonumber(value)
+  if not (value) then
+    return OVERLAP_DEFAULT
+  end
+  return math.max(OVERLAP_MIN, math.min(OVERLAP_MAX, math.floor(value)))
 end
 local read_all
 read_all = function()
@@ -98,6 +111,17 @@ save_rotation = function(mode)
   G_reader_settings:saveSetting(ROTATION_KEY, mode)
   G_reader_settings:flush()
   return mode
+end
+local get_overlap
+get_overlap = function()
+  return clamp_overlap(G_reader_settings:readSetting(OVERLAP_KEY))
+end
+local save_overlap
+save_overlap = function(value)
+  value = clamp_overlap(value)
+  G_reader_settings:saveSetting(OVERLAP_KEY, value)
+  G_reader_settings:flush()
+  return value
 end
 local SettingsDialog, M
 do
@@ -224,6 +248,14 @@ do
     end
     table.insert(buttons, {
       {
+        text = string.format(_("Overlap: %d"), self.overlap_value or OVERLAP_DEFAULT),
+        callback = function()
+          return self:show_overlap()
+        end
+      }
+    })
+    table.insert(buttons, {
+      {
         text = self.cancel_text,
         callback = function()
           return self:onClose()
@@ -323,6 +355,10 @@ do
     return offset.x ~= 0 or offset.y ~= 0
   end
   _with_0.onCloseWidget = function(self)
+    if self.overlap_dialog then
+      UIManager:close(self.overlap_dialog)
+      self.overlap_dialog = nil
+    end
     return UIManager:setDirty(nil, function()
       return "ui", self.widget_frame.dimen
     end)
@@ -355,6 +391,35 @@ do
     self:on_rotate()
     return self:build(self.left_widget:getValue(), self.right_widget:getValue())
   end
+  _with_0.show_overlap = function(self)
+    local settings = self
+    local dialog = SpinWidget:new({
+      modal = true,
+      title_text = _("Overlapping systems"),
+      value = self.overlap_value or OVERLAP_DEFAULT,
+      value_min = OVERLAP_MIN,
+      value_max = OVERLAP_MAX,
+      value_step = OVERLAP_STEP,
+      value_hold_step = OVERLAP_STEP,
+      default_value = OVERLAP_DEFAULT,
+      ok_text = _("Apply"),
+      cancel_text = _("Close"),
+      ok_always_enabled = true,
+      callback = function(spin)
+        settings.overlap_value = M.save_overlap(spin.value)
+        if settings.on_overlap then
+          settings:on_overlap(settings.overlap_value)
+        end
+        return settings:build(settings.left_widget:getValue(), settings.right_widget:getValue())
+      end,
+      close_callback = function()
+        self.overlap_dialog = nil
+      end
+    })
+    self.overlap_dialog = dialog
+    UIManager:show(dialog)
+    return dialog
+  end
   SettingsDialog = _with_0
 end
 M = {
@@ -362,6 +427,7 @@ M = {
   TEXT_KEY = TEXT_KEY,
   PARTS_KEY = PARTS_KEY,
   ROTATION_KEY = ROTATION_KEY,
+  OVERLAP_KEY = OVERLAP_KEY,
   BASE_NOTE_SCALE = BASE_NOTE_SCALE,
   STEP = STEP,
   DEFAULT = DEFAULT,
@@ -372,6 +438,10 @@ M = {
   PART_MIN = PART_MIN,
   PART_MAX = PART_MAX,
   PART_STEP = PART_STEP,
+  OVERLAP_MIN = OVERLAP_MIN,
+  OVERLAP_MAX = OVERLAP_MAX,
+  OVERLAP_STEP = OVERLAP_STEP,
+  OVERLAP_DEFAULT = OVERLAP_DEFAULT,
   bounds = bounds,
   min_for = function(key)
     local lo = bounds(key)
@@ -394,6 +464,8 @@ M = {
   get_rotation = get_rotation,
   next_rotation = next_rotation,
   save_rotation = save_rotation,
+  get_overlap = get_overlap,
+  save_overlap = save_overlap,
   save = function(key, value)
     value = clamp(key, value)
     G_reader_settings:saveSetting(key, value)
@@ -528,7 +600,7 @@ M = {
     UIManager:show(menu)
     return menu
   end,
-  show_dialog = function(on_apply, on_close, part_ctx, rotate_ctx)
+  show_dialog = function(on_apply, on_close, part_ctx, rotate_ctx, overlap_ctx)
     local opts = {
       modal = true,
       title_text = _("Note and text size"),
@@ -553,6 +625,8 @@ M = {
       close_callback = on_close,
       part_ctx = part_ctx,
       on_rotate = rotate_ctx and rotate_ctx.on_rotate,
+      overlap_value = M.get_overlap(),
+      on_overlap = overlap_ctx and overlap_ctx.on_overlap,
       callback = function(note, text)
         note = M.save(NOTE_KEY, note)
         text = M.save(TEXT_KEY, text)
