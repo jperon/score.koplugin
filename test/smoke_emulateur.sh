@@ -11,6 +11,7 @@
 #           "rotate"     ouvre le dialogue de réglages, actionne le bouton de
 #                        rotation et vérifie que la page est regravée aux
 #                        nouvelles dimensions (largeur/hauteur échangées)
+#           "dialog"     laisse le dialogue de réglages ouvert (capture)
 #           "close"      ferme le lecteur de partitions, vérifie que le moteur part
 #           "history"    affiche l'historique puis touche sa première entrée,
 #                        vérifie que la partition se rouvre dans le lecteur
@@ -211,7 +212,7 @@ end
 function Test:init()
   self.opened = false
   self.poll = function()
-    for _, name in ipairs({ "suspend", "resume", "rotate", "close" }) do
+    for _, name in ipairs({ "suspend", "resume", "rotate", "close", "dialog" }) do
       local path = ctrl .. "/" .. name
       local f = io.open(path, "r")
       if f then
@@ -220,6 +221,9 @@ function Test:init()
         if name == "rotate" then
           local viewer = find_viewer()
           if viewer then rotate_via_dialog(viewer) end
+        elseif name == "dialog" then
+          local viewer = find_viewer()
+          if viewer then viewer:show_size_dialog() end
         elseif name == "close" then
           local viewer = find_viewer()
           local original = viewer and viewer.original_rotation or -1
@@ -402,6 +406,10 @@ run_step() {
         exit 1
       fi
       echo "OK : moteur relancé après le réveil"
+      ;;
+    dialog)
+      touch "$CTRL/dialog"; sleep 2
+      import -window root "$OUT/dialog.png"
       ;;
     rotate)
       # Le plugin de test ouvre le dialogue du visualiseur, appuie sur le
