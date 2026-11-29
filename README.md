@@ -33,6 +33,7 @@ valeurs ne changent pas le document déjà ouvert : elles s'appliquent à tout
 `open` suivant, ce qui les fait survivre à une veille ou à la mort du moteur.
 `parts` exige un document ouvert et répond `ok <n>` puis `n` lignes
 `<index>\t<nom>` (index 0-based, nom long sinon abrégé).
+`set overlap <n>` (0 à 8, défaut 0) répète en haut de chaque page les n derniers systèmes de la précédente (une page à un seul système ne répète rien) ; comme `set scale`, la valeur vaut pour les `open` suivants et survit à une veille ou à la mort du moteur. Un ancien moteur qui répond `err` à cette commande est ignoré et journalisé sans empêcher l'ouverture.
 
 ## Utilisation
 
@@ -45,6 +46,9 @@ droite / swipe à gauche : page suivante ; tap à gauche / swipe à droite : pag
 précédente ; swipe vers le haut ou le bas : défilement vertical dans une page
 plus haute que l'écran (le décalage est conservé sur les pages suivantes) ; tap
 en haut ou touche Back : fermeture.
+
+Le bouton « Overlap: N » du dialogue de réglages ouvre un SpinWidget de 0 à 4 (défaut 0) : à la validation, le choix est mémorisé (`score_overlap`), la partition est rouverte et la page courante bornée au nouveau nombre de pages.
+Chaque page reprend alors en haut les N derniers systèmes de la page précédente — pratique pour les tournes ; une page à un seul système ne répète rien.
 
 Le bouton « Rotate 90° » du dialogue de réglages tourne la vue d'un quart de
 tour dans le sens horaire à chaque appui, réouvre la partition aux nouvelles
