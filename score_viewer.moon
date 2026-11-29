@@ -37,11 +37,14 @@ Viewer = with InputContainer\extend
   covers_fullscreen: true
 
   .init = =>
-    @open_w = Screen\getWidth!
-    @open_h = Screen\getHeight!
-    @w = @open_w
-    @h = @open_h
-    @dimen = Geom\new x: 0, y: 0, w: @w, h: @h
+    -- Remember KOReader's own rotation before applying the one saved for the
+    -- viewer; onClose puts it back. An unset setting leaves the screen alone.
+    @original_rotation = Screen\getRotationMode!
+    @rotation_restored = false
+    saved_rotation = Settings.get_rotation!
+    if saved_rotation and saved_rotation != @original_rotation
+      Screen\setRotationMode saved_rotation
+    @sync_screen!
     @page = 0
     @pages = 0
     @page_h = 0
@@ -80,6 +83,15 @@ Viewer = with InputContainer\extend
         ScoreClose: {{Device.input.group.Back}}
         ScorePrev: {{Device.input.group.PgBack}}
         ScoreNext: {{Device.input.group.PgFwd}}
+
+  -- Keeps the viewer geometry in step with the screen. Called on open, after
+  -- a rotation and on resume, so a restore always uses the current dimensions.
+  .sync_screen = =>
+    @open_w = Screen\getWidth!
+    @open_h = Screen\getHeight!
+    @w = @open_w
+    @h = @open_h
+    @dimen = Geom\new x: 0, y: 0, w: @w, h: @h
     if Device\isTouchDevice!
       range = Geom\new x: 0, y: 0, w: @w, h: @h
       @ges_events =
@@ -134,8 +146,9 @@ Viewer = with InputContainer\extend
       modal: true
       timeout: 8
 
-  -- Reopens the same score at the same geometry and clamps the page number.
+  -- Reopens the same score at the current geometry and clamps the page number.
   .restore = =>
+    @sync_screen!
     pages, err = Score_engine.reopen @path, @open_w, @open_h
     unless pages
       @needs_restore = true
@@ -149,9 +162,10 @@ Viewer = with InputContainer\extend
     UIManager\setDirty @, "full"
     true
 
-  -- Size changes apply to the next open: reopen the score, clamp the page and
-  -- repaint. A failed open leaves the viewer in its retryable error state.
-  .apply_sizes = =>
+  -- Size and geometry changes apply to the next open: reopen the score at the
+  -- current dimensions, clamp the page and repaint. A failed open leaves the
+  -- viewer in its retryable error state.
+  .reopen = =>
     Score_engine.set_sizes @note_scale / 100 * Settings.BASE_NOTE_SCALE, @text_scale / 100
     Score_engine.set_part_sizes @part_sizes
     pages, err = Score_engine.open @path, @open_w, @open_h
@@ -164,6 +178,21 @@ Viewer = with InputContainer\extend
     @page = min @page, pages - 1
     @render_current!
     UIManager\setDirty @, "full"
+    true
+
+  .apply_sizes = => @reopen!
+
+  -- One tap = one quarter turn clockwise (the four modes are enumerated in
+  -- score_settings.moon from framebuffer.lua's DEVICE_ROTATED_* constants).
+  -- Save the choice, resize the widget and re-engrave at the new dimensions.
+  .rotate_view = =>
+    return false if @suspended
+    mode = Settings.next_rotation Screen\getRotationMode!
+    return false unless Settings.save_rotation mode
+    Screen\setRotationMode mode
+    @sync_screen!
+    @reopen!
+    UIManager\setDirty nil, "full"
     true
 
   -- Both sizes live in one shared modal dialog (score_settings.show_dialog).
@@ -184,7 +213,9 @@ Viewer = with InputContainer\extend
       parts: @parts
       on_sizes: on_part_sizes
     }
-    @size_dialog = Settings.show_dialog on_apply, (-> @size_dialog = nil), part_ctx
+    rotate_ctx = {on_rotate: -> viewer\rotate_view!}
+    @size_dialog = Settings.show_dialog on_apply, (-> @size_dialog = nil),
+      part_ctx, rotate_ctx
     true
 
   .turn = (delta) =>
@@ -297,11 +328,23 @@ Viewer = with InputContainer\extend
     Score_engine.close!
     true
 
+  -- Restore the rotation KOReader had before this viewer was opened. The flag
+  -- makes this safe both from onClose and from a direct UIManager close.
+  .restore_rotation = =>
+    return false unless @original_rotation
+    return false if @rotation_restored
+    return false if Screen\getRotationMode! == @original_rotation
+    @rotation_restored = true
+    Screen\setRotationMode @original_rotation
+    UIManager\setDirty nil, "full"
+
   .onClose = =>
+    @restore_rotation!
     UIManager\close @
     true
 
   .onCloseWidget = =>
+    @restore_rotation!
     @ges_events = {}
     if @restore_task
       UIManager\unschedule @restore_task

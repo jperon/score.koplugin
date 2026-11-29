@@ -32,16 +32,13 @@ do
     covers_fullscreen = true
   })
   _with_0.init = function(self)
-    self.open_w = Screen:getWidth()
-    self.open_h = Screen:getHeight()
-    self.w = self.open_w
-    self.h = self.open_h
-    self.dimen = Geom:new({
-      x = 0,
-      y = 0,
-      w = self.w,
-      h = self.h
-    })
+    self.original_rotation = Screen:getRotationMode()
+    self.rotation_restored = false
+    local saved_rotation = Settings.get_rotation()
+    if saved_rotation and saved_rotation ~= self.original_rotation then
+      Screen:setRotationMode(saved_rotation)
+    end
+    self:sync_screen()
     self.page = 0
     self.pages = 0
     self.page_h = 0
@@ -88,6 +85,18 @@ do
         }
       }
     end
+  end
+  _with_0.sync_screen = function(self)
+    self.open_w = Screen:getWidth()
+    self.open_h = Screen:getHeight()
+    self.w = self.open_w
+    self.h = self.open_h
+    self.dimen = Geom:new({
+      x = 0,
+      y = 0,
+      w = self.w,
+      h = self.h
+    })
     if Device:isTouchDevice() then
       local range = Geom:new({
         x = 0,
@@ -169,6 +178,7 @@ do
     }))
   end
   _with_0.restore = function(self)
+    self:sync_screen()
     local pages, err = Score_engine.reopen(self.path, self.open_w, self.open_h)
     if not (pages) then
       self.needs_restore = true
@@ -183,7 +193,7 @@ do
     UIManager:setDirty(self, "full")
     return true
   end
-  _with_0.apply_sizes = function(self)
+  _with_0.reopen = function(self)
     Score_engine.set_sizes(self.note_scale / 100 * Settings.BASE_NOTE_SCALE, self.text_scale / 100)
     Score_engine.set_part_sizes(self.part_sizes)
     local pages, err = Score_engine.open(self.path, self.open_w, self.open_h)
@@ -197,6 +207,23 @@ do
     self.page = min(self.page, pages - 1)
     self:render_current()
     UIManager:setDirty(self, "full")
+    return true
+  end
+  _with_0.apply_sizes = function(self)
+    return self:reopen()
+  end
+  _with_0.rotate_view = function(self)
+    if self.suspended then
+      return false
+    end
+    local mode = Settings.next_rotation(Screen:getRotationMode())
+    if not (Settings.save_rotation(mode)) then
+      return false
+    end
+    Screen:setRotationMode(mode)
+    self:sync_screen()
+    self:reopen()
+    UIManager:setDirty(nil, "full")
     return true
   end
   _with_0.show_size_dialog = function(self)
@@ -217,9 +244,14 @@ do
       parts = self.parts,
       on_sizes = on_part_sizes
     }
+    local rotate_ctx = {
+      on_rotate = function()
+        return viewer:rotate_view()
+      end
+    }
     self.size_dialog = Settings.show_dialog(on_apply, (function()
       self.size_dialog = nil
-    end), part_ctx)
+    end), part_ctx, rotate_ctx)
     return true
   end
   _with_0.turn = function(self, delta)
@@ -351,11 +383,27 @@ do
     Score_engine.close()
     return true
   end
+  _with_0.restore_rotation = function(self)
+    if not (self.original_rotation) then
+      return false
+    end
+    if self.rotation_restored then
+      return false
+    end
+    if Screen:getRotationMode() == self.original_rotation then
+      return false
+    end
+    self.rotation_restored = true
+    Screen:setRotationMode(self.original_rotation)
+    return UIManager:setDirty(nil, "full")
+  end
   _with_0.onClose = function(self)
+    self:restore_rotation()
     UIManager:close(self)
     return true
   end
   _with_0.onCloseWidget = function(self)
+    self:restore_rotation()
     self.ges_events = { }
     if self.restore_task then
       UIManager:unschedule(self.restore_task)
