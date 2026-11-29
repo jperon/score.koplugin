@@ -171,7 +171,9 @@ local function footer_tap_point(viewer)
       local ey = { type = C.EV_ABS, code = C.ABS_MT_POSITION_Y, value = ry - 34 }
       Device.input:eventAdjustHook(ex)
       Device.input:eventAdjustHook(ey)
-      local gx, gy = ex.value, ey.value
+      local ges = { ges = "tap", pos = { x = ex.value, y = ey.value } }
+      Device.input.gesture_detector:adjustGesCoordinate(ges)
+      local gx, gy = ges.pos.x, ges.pos.y
       if gx >= 10 and gx <= viewer.w - 10 and gy >= top + 5 and gy <= viewer.h - 5
         and not viewer:in_icon_zone(gx, gy) then
         return rx, ry
