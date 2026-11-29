@@ -156,20 +156,39 @@ local function viewer_state(viewer)
     Screen:getRotationMode())
 end
 
--- État du pied de page et point à toucher, calculés depuis le widget (l'étape
--- « rotate » peut changer l'orientation). La fenêtre Xvfb est décalée de 34 px
--- en y : on ajoute ce décalage aux coordonnées du repère de l'émulateur.
+local ffi = require("ffi")
+local C = ffi.C
+require("ffi/linux_input_h")
+
+-- Cherche un point de la fenêtre (repère Xvfb, décalée de 34 px en y) dont les
+-- hooks d'entrée de KOReader — qui changent avec la rotation — le ramènent dans
+-- la bande du bas du visualiseur, hors de la zone de l'icône.
+local function footer_tap_point(viewer)
+  local top = viewer.h - viewer:footer_height()
+  for ry = 20, 1100, 10 do
+    for rx = 20, 1100, 10 do
+      local ex = { type = C.EV_ABS, code = C.ABS_MT_POSITION_X, value = rx }
+      local ey = { type = C.EV_ABS, code = C.ABS_MT_POSITION_Y, value = ry - 34 }
+      Device.input:eventAdjustHook(ex)
+      Device.input:eventAdjustHook(ey)
+      local gx, gy = ex.value, ey.value
+      if gx >= 10 and gx <= viewer.w - 10 and gy >= top + 5 and gy <= viewer.h - 5
+        and not viewer:in_icon_zone(gx, gy) then
+        return rx, ry
+      end
+    end
+  end
+end
+
+-- État du pied de page et point à toucher, calculés depuis le widget lui-même.
 local function write_footer_state(viewer, path)
-  local fh = viewer:footer_height()
-  local x = math.floor((viewer.dimen and viewer.dimen.x or 0) + viewer.w / 2)
-  local y = math.floor((viewer.dimen and viewer.dimen.y or 0)
-    + viewer.h - fh / 2 + 34)
+  local x, y = footer_tap_point(viewer)
   local f = io.open(path, "w")
   if f then
-    f:write(string.format("%s %s %s %d %d\n",
+    f:write(string.format("%s %s %s %s %s\n",
       tostring(viewer.footer_visible),
       tostring(G_reader_settings:readSetting(Settings.FOOTER_KEY)),
-      tostring(viewer.page), x, y))
+      tostring(viewer.page), tostring(x or -1), tostring(y or -1)))
     f:close()
   end
 end
@@ -711,6 +730,10 @@ run_step() {
         echo "ÉCHEC : pied de page initial masqué ($BEFORE)" >&2
         exit 1
       fi
+      [ "$FX" -ge 0 ] && [ "$FY" -ge 0 ] || {
+        echo "ÉCHEC : point de la bande du bas introuvable" >&2
+        exit 1
+      }
       xdotool mousemove "$FX" "$FY" click 1
       sleep 2
       HIDDEN=$(footer_read)
