@@ -35,6 +35,7 @@ TEXT_KEY = "score_text_scale"
 PARTS_KEY = "score_part_sizes"
 ROTATION_KEY = "score_rotation"
 OVERLAP_KEY = "score_overlap"
+FOOTER_KEY = "score_footer_visible"
 -- 100 % of the note setting means 0.7 on the engine side: the printed note
 -- size is too large on an e-reader.
 BASE_NOTE_SCALE = 0.7
@@ -120,6 +121,17 @@ get_overlap = ->
 save_overlap = (value) ->
   value = clamp_overlap value
   G_reader_settings\saveSetting OVERLAP_KEY, value
+  G_reader_settings\flush!
+  value
+
+-- Footer bar, location indicator and settings icon are shown together. An
+-- unset key means visible; only an explicit false hides them.
+get_footer_visible = ->
+  G_reader_settings\readSetting(FOOTER_KEY) ~= false
+
+save_footer_visible = (visible) ->
+  value = visible ~= false
+  G_reader_settings\saveSetting FOOTER_KEY, value
   G_reader_settings\flush!
   value
 
@@ -369,7 +381,7 @@ SettingsDialog = with FocusManager\extend
     dialog
 
 M = {
-  :NOTE_KEY, :TEXT_KEY, :PARTS_KEY, :ROTATION_KEY, :OVERLAP_KEY, :BASE_NOTE_SCALE, :STEP, :DEFAULT
+  :NOTE_KEY, :TEXT_KEY, :PARTS_KEY, :ROTATION_KEY, :OVERLAP_KEY, :FOOTER_KEY, :BASE_NOTE_SCALE, :STEP, :DEFAULT
   :MIN_NOTE, :MAX_NOTE, :MIN_TEXT, :MAX_TEXT
   :PART_MIN, :PART_MAX, :PART_STEP
   :OVERLAP_MIN, :OVERLAP_MAX, :OVERLAP_STEP, :OVERLAP_DEFAULT
@@ -394,6 +406,9 @@ M = {
 
   get_overlap: get_overlap
   save_overlap: save_overlap
+
+  get_footer_visible: get_footer_visible
+  save_footer_visible: save_footer_visible
 
   save: (key, value) ->
     value = clamp key, value

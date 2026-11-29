@@ -25,6 +25,7 @@ local TEXT_KEY = "score_text_scale"
 local PARTS_KEY = "score_part_sizes"
 local ROTATION_KEY = "score_rotation"
 local OVERLAP_KEY = "score_overlap"
+local FOOTER_KEY = "score_footer_visible"
 local BASE_NOTE_SCALE = 0.7
 local MIN_NOTE = 10
 local MAX_NOTE = 400
@@ -120,6 +121,17 @@ local save_overlap
 save_overlap = function(value)
   value = clamp_overlap(value)
   G_reader_settings:saveSetting(OVERLAP_KEY, value)
+  G_reader_settings:flush()
+  return value
+end
+local get_footer_visible
+get_footer_visible = function()
+  return G_reader_settings:readSetting(FOOTER_KEY) ~= false
+end
+local save_footer_visible
+save_footer_visible = function(visible)
+  local value = visible ~= false
+  G_reader_settings:saveSetting(FOOTER_KEY, value)
   G_reader_settings:flush()
   return value
 end
@@ -430,6 +442,7 @@ M = {
   PARTS_KEY = PARTS_KEY,
   ROTATION_KEY = ROTATION_KEY,
   OVERLAP_KEY = OVERLAP_KEY,
+  FOOTER_KEY = FOOTER_KEY,
   BASE_NOTE_SCALE = BASE_NOTE_SCALE,
   STEP = STEP,
   DEFAULT = DEFAULT,
@@ -468,6 +481,8 @@ M = {
   save_rotation = save_rotation,
   get_overlap = get_overlap,
   save_overlap = save_overlap,
+  get_footer_visible = get_footer_visible,
+  save_footer_visible = save_footer_visible,
   save = function(key, value)
     value = clamp(key, value)
     G_reader_settings:saveSetting(key, value)
