@@ -192,6 +192,16 @@ do
       })
     })
     local buttons = { }
+    if self.left_default and self.right_default then
+      table.insert(buttons, {
+        {
+          text = self.default_text or _("Reset"),
+          callback = function()
+            return self:reset_values()
+          end
+        }
+      })
+    end
     if self.part_ctx and self.part_ctx.parts and #self.part_ctx.parts > 0 then
       table.insert(buttons, {
         {
@@ -337,6 +347,9 @@ do
       self:callback(self.left_value, self.right_value)
     end
     return self:build(self.left_value, self.right_value)
+  end
+  _with_0.reset_values = function(self)
+    return self:build(self.left_default, self.right_default)
   end
   _with_0.rotate = function(self)
     self:on_rotate()

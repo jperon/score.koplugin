@@ -185,6 +185,13 @@ SettingsDialog = with FocusManager\extend
     }
 
     buttons = {}
+    if @left_default and @right_default
+      table.insert buttons, {
+        {
+          text: @default_text or _("Reset")
+          callback: -> @reset_values!
+        }
+      }
     if @part_ctx and @part_ctx.parts and #@part_ctx.parts > 0
       table.insert buttons, {
         {
@@ -295,6 +302,8 @@ SettingsDialog = with FocusManager\extend
     @right_value = @right_widget\getValue!
     @callback @left_value, @right_value if @callback
     @build @left_value, @right_value
+
+  .reset_values = => @build @left_default, @right_default
 
   -- The viewer rotates, re-engraves and reuses the current spin values.
   .rotate = =>
