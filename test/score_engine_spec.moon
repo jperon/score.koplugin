@@ -60,6 +60,18 @@ width, height = 600, 800
 pages, err = Engine.open "samples/ode_to_joy.abc", width, height
 assert pages, err
 
+-- `measures <n>` is new: accept both a current engine and an older one that
+-- answers `err`, in which case the viewer falls back to page numbers.
+first, last, total = Engine.measures 0
+if first
+  assert last and total, "incomplete measures reply"
+  assert first >= 1 and last >= first and total >= last,
+    "implausible measures #{first}, #{last}, #{total}"
+  print "OK: measures 0 -> #{first} #{last} #{total}"
+else
+  assert type(last) == "string" and #last > 0, "no measures and no error"
+  print "OK: measures unsupported by this engine (fallback): #{last}"
+
 ok, msg = Engine.page 999, width, height
 assert ok == nil, "out-of-range page accepted"
 assert(msg\match("out of range"), "unexpected error: #{msg}")
@@ -264,14 +276,16 @@ Engine.set_part_sizes {}
 -- Fake engines for the two `page` reply formats: width 16, screen height 10.
 -- They answer the whole protocol, so a short or extra read would desync the
 -- next `version` reply and fail the assertions below.
-fake_script = (path, reply, bytes, overlap_reply) ->
+fake_script = (path, reply, bytes, overlap_reply, measures_reply) ->
   overlap_reply = overlap_reply or "ok"
+  measures_reply = measures_reply or "err unknown command"
   handle = assert io.open path, "w"
   handle\write [[#!/usr/bin/env bash
 while IFS= read -r line; do
   case "$line" in
     version) echo "ok fake" ;;
     set*overlap*) printf '%s\n' 'OVERLAP_ANSWER' ;;
+    measures*) printf '%s\n' 'MEASURES_ANSWER' ;;
     set*) echo ok ;;
     open*) echo "ok 1" ;;
     page*)
@@ -282,7 +296,7 @@ while IFS= read -r line; do
     *) echo "err unknown command" ;;
   esac
 done
-]]\gsub("REPLY", reply)\gsub("BYTES", tostring bytes)\gsub("OVERLAP_ANSWER", overlap_reply)
+]]\gsub("REPLY", reply)\gsub("BYTES", tostring bytes)\gsub("OVERLAP_ANSWER", overlap_reply)\gsub("MEASURES_ANSWER", measures_reply)
   handle\close!
   os.execute "chmod +x #{path}"
 
@@ -335,6 +349,40 @@ assert again == "fake", "unsupported overlap left the stream desynced: #{again o
 print "OK: engine 'err' on set overlap did not block the open"
 free_page bb
 Engine.set_overlap 0
+Engine.close!
+
+-- A fake engine that speaks `measures`: the three ordinals must come back in
+-- order and leave the stream in sync for the next request.
+measures_script = "tmp/fake-engine-measures.sh"
+fake_script measures_script, "ok 160", 160, "ok", "ok 12 20 64"
+assert 0 == C.setenv("SCORETK_ENGRAVE_SERVE", measures_script, 1),
+  "cannot use measures fake engine"
+Engine.close!
+Engine.set_sizes 1, 1
+pages, err = Engine.open "samples/ode_to_joy.abc", 16, 10
+assert pages, "open with measures fake engine: #{err}"
+first, last, total = Engine.measures 0
+assert first == 12 and last == 20 and total == 64,
+  "measures parsed as #{tostring first}, #{tostring last}, #{tostring total}"
+print "OK: measures reply parsed (12 20 64)"
+again, err = Engine.version!
+assert again == "fake", "measures left the stream desynced: #{again or err}"
+Engine.close!
+
+-- An old engine (no measures case in its script) answers `err`: that is a
+-- clean nil, err and the stream stays usable.
+assert 0 == C.setenv("SCORETK_ENGRAVE_SERVE", old_script, 1),
+  "cannot use old fake engine without measures"
+Engine.close!
+Engine.set_sizes 1, 1
+pages, err = Engine.open "samples/ode_to_joy.abc", 16, 10
+assert pages, "open with engine without measures: #{err}"
+first, fallback_err = Engine.measures 0
+assert first == nil and type(fallback_err) == "string" and #fallback_err > 0,
+  "unsupported measures did not report a clean fallback"
+print "OK: engine 'err' on measures reported as fallback: #{fallback_err}"
+again, err = Engine.version!
+assert again == "fake", "measures err left the stream desynced: #{again or err}"
 Engine.close!
 
 assert 0 == C.setenv("SCORETK_ENGRAVE_SERVE", exe, 1), "cannot restore SCORETK_ENGRAVE_SERVE"
