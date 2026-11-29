@@ -238,6 +238,17 @@ request = (command, timeout) ->
 note_scale = 1.0
 text_scale = 1.0
 part_sizes = {}
+overlap = 0
+
+-- An old engine answers `err` to `set overlap`: that must not prevent the
+-- score from opening. Keep the message in KOReader's log (stdout in tests).
+log_warning = (message) ->
+  ok, logger = pcall require, "logger"
+  if ok and logger.warn
+    logger.warn "Score: #{message}"
+  else
+    print "Score: #{message}"
+  true
 
 set_sizes = ->
   ok, err = request "set parts reset", VERSION_TIMEOUT
@@ -251,6 +262,22 @@ set_sizes = ->
   return nil, err unless ok
   ok, err = request "set text #{string.format '%.2f', text_scale}", VERSION_TIMEOUT
   return nil, err unless ok
+  true
+
+-- Sent on every open, like the sizes: a reopen after suspend or after the
+-- engine died starts a fresh child, which must receive the overlap again.
+-- A protocol `err` is harmless; a transport failure already reaped the child,
+-- so reapply everything to the new one before the open.
+apply_overlap = ->
+  ok, err = request "set overlap #{overlap}", VERSION_TIMEOUT
+  return true if ok
+  if down
+    ok, err = set_sizes!
+    return nil, err unless ok
+    ok, err = request "set overlap #{overlap}", VERSION_TIMEOUT
+    return nil, err unless ok
+    return true
+  log_warning "set overlap ignored: #{err}"
   true
 
 -- One page attempt; transport failures mark the engine down, protocol errors
@@ -306,6 +333,14 @@ M = {
   set_sizes: (scale, text) ->
     note_scale = scale
     text_scale = text
+
+  -- Number of systems of the previous page repeated at the top of the next
+  -- one, for all subsequent opens; bounded to the engine's 0..8 range.
+  -- An unsupported command is logged and ignored by apply_overlap.
+  set_overlap: (n) ->
+    n = tonumber(n) or 0
+    overlap = math.max 0, math.min 8, math.floor n
+    true
 
   -- Part percentages (0-based index → percent) used by the next opens, e.g.
   -- { [0] = 70 }. 100 removes the override; out-of-range values are dropped.
@@ -365,6 +400,8 @@ M = {
 
   open: (path, width, height) ->
     ok, err = set_sizes!
+    return nil, err unless ok
+    ok, err = apply_overlap!
     return nil, err unless ok
     line, err = request "open #{width} #{height} #{path}", OPEN_TIMEOUT
     return nil, err unless line

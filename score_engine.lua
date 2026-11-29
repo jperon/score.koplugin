@@ -292,6 +292,17 @@ end
 local note_scale = 1.0
 local text_scale = 1.0
 local part_sizes = { }
+local overlap = 0
+local log_warning
+log_warning = function(message)
+  local ok, logger = pcall(require, "logger")
+  if ok and logger.warn then
+    logger.warn("Score: " .. tostring(message))
+  else
+    print("Score: " .. tostring(message))
+  end
+  return true
+end
 local set_sizes
 set_sizes = function()
   local ok, err = request("set parts reset", VERSION_TIMEOUT)
@@ -324,6 +335,26 @@ set_sizes = function()
   if not (ok) then
     return nil, err
   end
+  return true
+end
+local apply_overlap
+apply_overlap = function()
+  local ok, err = request("set overlap " .. tostring(overlap), VERSION_TIMEOUT)
+  if ok then
+    return true
+  end
+  if down then
+    ok, err = set_sizes()
+    if not (ok) then
+      return nil, err
+    end
+    ok, err = request("set overlap " .. tostring(overlap), VERSION_TIMEOUT)
+    if not (ok) then
+      return nil, err
+    end
+    return true
+  end
+  log_warning("set overlap ignored: " .. tostring(err))
   return true
 end
 local page_once
@@ -394,6 +425,11 @@ M = {
   set_sizes = function(scale, text)
     note_scale = scale
     text_scale = text
+  end,
+  set_overlap = function(n)
+    n = tonumber(n) or 0
+    overlap = math.max(0, math.min(8, math.floor(n)))
+    return true
   end,
   set_part_sizes = function(sizes)
     part_sizes = { }
@@ -483,6 +519,10 @@ M = {
   end,
   open = function(path, width, height)
     local ok, err = set_sizes()
+    if not (ok) then
+      return nil, err
+    end
+    ok, err = apply_overlap()
     if not (ok) then
       return nil, err
     end
