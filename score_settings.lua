@@ -379,8 +379,9 @@ do
   _with_0.apply = function(self)
     self.left_value = self.left_widget:getValue()
     self.right_value = self.right_widget:getValue()
-    if self.callback then
-      self:callback(self.left_value, self.right_value)
+    local cb = self.callback
+    if cb then
+      cb(self.left_value, self.right_value)
     end
     return self:build(self.left_value, self.right_value)
   end

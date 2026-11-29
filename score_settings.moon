@@ -330,7 +330,9 @@ SettingsDialog = with FocusManager\extend
   .apply = =>
     @left_value = @left_widget\getValue!
     @right_value = @right_widget\getValue!
-    @callback @left_value, @right_value if @callback
+    -- Plain callback: pass exactly (left, right), never the dialog as self.
+    cb = @callback
+    cb @left_value, @right_value if cb
     @build @left_value, @right_value
 
   .reset_values = => @build @left_default, @right_default
