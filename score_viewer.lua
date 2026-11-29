@@ -253,7 +253,7 @@ do
       end
     }
     local overlap_ctx = {
-      on_overlap = function(_, value)
+      on_overlap = function(value)
         viewer.overlap = value
         return viewer:apply_sizes()
       end

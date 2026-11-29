@@ -217,8 +217,8 @@ Viewer = with InputContainer\extend
       on_sizes: on_part_sizes
     }
     rotate_ctx = {on_rotate: -> viewer\rotate_view!}
-    -- Called as a method by the settings dialog: absorb its self first.
-    overlap_ctx = {on_overlap: (_, value) ->
+    -- Plain callback from the overlap SpinWidget: it receives the value only.
+    overlap_ctx = {on_overlap: (value) ->
       viewer.overlap = value
       viewer\apply_sizes!
     }
