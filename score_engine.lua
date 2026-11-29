@@ -510,6 +510,23 @@ M = {
     end
     return parts
   end,
+  measures = function(n)
+    if down and last_path then
+      local pages, err = M.reopen()
+      if not (pages) then
+        return nil, err
+      end
+    end
+    local payload, err = request("measures " .. tostring(n), VERSION_TIMEOUT)
+    if not (payload) then
+      return nil, err
+    end
+    local first_text, last_text, total_text = payload:match("^%s*(%d+)%s+(%d+)%s+(%d+)%s*$")
+    if not (first_text) then
+      return nil, "unexpected measures reply: " .. tostring(payload)
+    end
+    return tonumber(first_text), tonumber(last_text), tonumber(total_text)
+  end,
   version = function()
     local line, err = request("version", VERSION_TIMEOUT)
     if not (line) then

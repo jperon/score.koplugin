@@ -393,6 +393,20 @@ M = {
     return nil, bad if bad
     parts
 
+  -- First and last measure of one page (0-based n), plus the total count.
+  -- All three are 1-based ordinals. An old engine answers `err`: the caller
+  -- then falls back to page numbers; a transport failure follows the same
+  -- reopen-and-report path as the other requests.
+  measures: (n) ->
+    if down and last_path
+      pages, err = M.reopen!
+      return nil, err unless pages
+    payload, err = request "measures #{n}", VERSION_TIMEOUT
+    return nil, err unless payload
+    first_text, last_text, total_text = payload\match "^%s*(%d+)%s+(%d+)%s+(%d+)%s*$"
+    return nil, "unexpected measures reply: #{payload}" unless first_text
+    tonumber(first_text), tonumber(last_text), tonumber(total_text)
+
   version: ->
     line, err = request "version", VERSION_TIMEOUT
     return nil, err unless line
