@@ -61,9 +61,11 @@ Viewer = with InputContainer\extend
     -- engine later reopens the score with the same sizes: the engine module
     -- keeps them).
     @part_sizes = Settings.get_part_sizes @path
+    @overlap = Settings.get_overlap!
     @parts = {}
     Score_engine.set_sizes Settings.note_factor!, Settings.text_factor!
     Score_engine.set_part_sizes @part_sizes
+    Score_engine.set_overlap @overlap
 
     pages, err = Score_engine.open @path, @w, @h
     if pages
@@ -168,6 +170,7 @@ Viewer = with InputContainer\extend
   .reopen = =>
     Score_engine.set_sizes @note_scale / 100 * Settings.BASE_NOTE_SCALE, @text_scale / 100
     Score_engine.set_part_sizes @part_sizes
+    Score_engine.set_overlap @overlap
     pages, err = Score_engine.open @path, @open_w, @open_h
     unless pages
       @error = err or _("Cannot open this score")
@@ -214,8 +217,13 @@ Viewer = with InputContainer\extend
       on_sizes: on_part_sizes
     }
     rotate_ctx = {on_rotate: -> viewer\rotate_view!}
+    -- Called as a method by the settings dialog: absorb its self first.
+    overlap_ctx = {on_overlap: (_, value) ->
+      viewer.overlap = value
+      viewer\apply_sizes!
+    }
     @size_dialog = Settings.show_dialog on_apply, (-> @size_dialog = nil),
-      part_ctx, rotate_ctx
+      part_ctx, rotate_ctx, overlap_ctx
     true
 
   .turn = (delta) =>

@@ -51,9 +51,11 @@ do
     self.note_scale = Settings.get(Settings.NOTE_KEY)
     self.text_scale = Settings.get(Settings.TEXT_KEY)
     self.part_sizes = Settings.get_part_sizes(self.path)
+    self.overlap = Settings.get_overlap()
     self.parts = { }
     Score_engine.set_sizes(Settings.note_factor(), Settings.text_factor())
     Score_engine.set_part_sizes(self.part_sizes)
+    Score_engine.set_overlap(self.overlap)
     local pages, err = Score_engine.open(self.path, self.w, self.h)
     if pages then
       self.pages = pages
@@ -196,6 +198,7 @@ do
   _with_0.reopen = function(self)
     Score_engine.set_sizes(self.note_scale / 100 * Settings.BASE_NOTE_SCALE, self.text_scale / 100)
     Score_engine.set_part_sizes(self.part_sizes)
+    Score_engine.set_overlap(self.overlap)
     local pages, err = Score_engine.open(self.path, self.open_w, self.open_h)
     if not (pages) then
       self.error = err or _("Cannot open this score")
@@ -249,9 +252,15 @@ do
         return viewer:rotate_view()
       end
     }
+    local overlap_ctx = {
+      on_overlap = function(_, value)
+        viewer.overlap = value
+        return viewer:apply_sizes()
+      end
+    }
     self.size_dialog = Settings.show_dialog(on_apply, (function()
       self.size_dialog = nil
-    end), part_ctx, rotate_ctx)
+    end), part_ctx, rotate_ctx, overlap_ctx)
     return true
   end
   _with_0.turn = function(self, delta)
