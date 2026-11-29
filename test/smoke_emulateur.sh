@@ -8,6 +8,9 @@
 #           "key K"      envoie une touche (xdotool key)
 #           "suspend"    broadcast Suspend, vérifie qu'aucun moteur ne tourne
 #           "resume"     broadcast Resume, vérifie que le moteur revient
+#           "rotate"     ouvre le dialogue de réglages, actionne le bouton de
+#                        rotation et vérifie que la page est regravée aux
+#                        nouvelles dimensions (largeur/hauteur échangées)
 #           "close"      ferme le lecteur de partitions, vérifie que le moteur part
 #           "history"    affiche l'historique puis touche sa première entrée,
 #                        vérifie que la partition se rouvre dans le lecteur
@@ -116,6 +119,7 @@ return {
 }
 META
 cat > "$TESTPLUG/main.lua" <<'PLUG'
+local Device = require("device")
 local Event = require("ui/event")
 local FileManager = require("apps/filemanager/filemanager")
 local UIManager = require("ui/uimanager")
@@ -123,6 +127,52 @@ local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local Test = WidgetContainer:extend{ name = "zzscoretest" }
 local ctrl = os.getenv("SCORETK_SMOKE_CTRL")
 local open_path = os.getenv("SCORETK_SMOKE_OPEN")
+local Screen = Device.screen
+
+local function find_viewer()
+  for _, entry in ipairs(UIManager._window_stack) do
+    local widget = entry.widget
+    if widget and widget.name == "score_viewer" then return widget end
+  end
+end
+
+-- w h open_w open_h buffer_w buffer_h page_h rotation, lus dans le widget lui-même.
+local function viewer_state(viewer)
+  local bb = viewer.buffer
+  return string.format("%d %d %d %d %d %d %d %d",
+    viewer.w or -1, viewer.h or -1, viewer.open_w or -1, viewer.open_h or -1,
+    bb and bb.w or -1, bb and bb.h or -1, viewer.page_h or -1,
+    Screen:getRotationMode())
+end
+
+-- Ouvre le dialogue du visualiseur et appuie sur son bouton de rotation :
+-- même callback que celui du tap, sans dépendre des coordonnées du dialogue.
+local function rotate_via_dialog(viewer)
+  local before = viewer_state(viewer)
+  viewer:show_size_dialog()
+  local dlg = viewer.size_dialog
+  local clicked = false
+  local buttons = dlg and dlg.button_table and dlg.button_table.buttons
+  if buttons then
+    for _, row in ipairs(buttons) do
+      for _, cell in ipairs(row) do
+        if type(cell.text) == "string" and cell.text:find("Rotate", 1, true)
+          and cell.callback then
+          cell.callback()
+          clicked = true
+          break
+        end
+      end
+    end
+  end
+  local f = io.open(ctrl .. "/rotation_state", "w")
+  if f then
+    f:write(before, "|", viewer_state(viewer), "|",
+      clicked and "clicked" or "missing", "\n")
+    f:close()
+  end
+  if dlg then dlg:onClose() end
+end
 
 -- Point à toucher pour ouvrir la première entrée de l'historique, dans le
 -- repère de l'émulateur (le script ajoute le décalage de la fenêtre). Le menu
@@ -161,13 +211,18 @@ end
 function Test:init()
   self.opened = false
   self.poll = function()
-    for _, name in ipairs({ "suspend", "resume" }) do
+    for _, name in ipairs({ "suspend", "resume", "rotate" }) do
       local path = ctrl .. "/" .. name
       local f = io.open(path, "r")
       if f then
         f:close()
         os.remove(path)
-        UIManager:broadcastEvent(Event:new(name == "suspend" and "Suspend" or "Resume"))
+        if name == "rotate" then
+          local viewer = find_viewer()
+          if viewer then rotate_via_dialog(viewer) end
+        else
+          UIManager:broadcastEvent(Event:new(name == "suspend" and "Suspend" or "Resume"))
+        end
       end
     end
     -- Rafraîchit l'historique et donne au script le point de la première
@@ -338,6 +393,40 @@ run_step() {
       fi
       echo "OK : moteur relancé après le réveil"
       ;;
+    rotate)
+      # Le plugin de test ouvre le dialogue du visualiseur, appuie sur le
+      # bouton de rotation et écrit l'état avant/après (voir viewer_state).
+      rm -f "$CTRL/rotation_state"
+      touch "$CTRL/rotate"
+      sleep 4
+      if [ ! -s "$CTRL/rotation_state" ]; then
+        echo "ÉCHEC : rotation non déclenchée (état absent)" >&2
+        exit 1
+      fi
+      STATE=$(cat "$CTRL/rotation_state")
+      BEFORE=${STATE%%|*}
+      REST=${STATE#*|}
+      AFTER=${REST%%|*}
+      CLICKED=${REST##*|}
+      if [ "$CLICKED" != "clicked" ]; then
+        echo "ÉCHEC : bouton Rotate introuvable dans le dialogue" >&2
+        exit 1
+      fi
+      set -- $BEFORE
+      BW=$1; BH=$2; BOW=$3; BOH=$4; BBW=$5; BBH=$6; BPH=$7; BROT=$8
+      set -- $AFTER
+      AW=$1; AH=$2; AOW=$3; AOH=$4; ABW=$5; ABH=$6; APH=$7; AROT=$8
+      NEXT=$(( (BROT + 1) % 4 ))
+      if [ "$AW" != "$BOH" ] || [ "$AH" != "$BW" ] || \
+         [ "$AOW" != "$BOH" ] || [ "$AOH" != "$BW" ] || \
+         [ "$ABW" != "$AW" ] || [ "$AROT" != "$NEXT" ] || \
+         [ "$APH" -lt "$AH" ]; then
+        echo "ÉCHEC : rotation non répercutée ($BEFORE -> $AFTER)" >&2
+        exit 1
+      fi
+      echo "OK : rotation ${BROT} -> ${AROT}, page regravée ${AW}x${APH} (avant ${BW}x${BPH})"
+      import -window root "$OUT/rotation.png"
+      ;;
     close)
       # Tap dans la bande du haut du lecteur : il se ferme.
       click 400 50
@@ -381,9 +470,9 @@ run_step() {
   esac
 }
 if [ "$#" -eq 0 ]; then
-  set -- "click 650 600" "shot page_suivante" "suspend" "resume" \
-       "shot apres_reveil" "click 150 600" "shot page_precedente" \
-       "close" "history"
+  set -- "click 650 600" "shot page_suivante" "rotate" "shot apres_rotation" \
+       "suspend" "resume" "shot apres_reveil" "click 150 600" \
+       "shot page_precedente" "close" "history"
 fi
 for etape in "$@"; do run_step "$etape"; done
 
