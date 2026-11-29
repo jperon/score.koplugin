@@ -159,6 +159,25 @@ assert restored_page == base_page, "clearing part sizes did not restore the exac
 print "OK: set_part_sizes {} restored the default page"
 free_page bb
 
+-- Overlap repeats trailing systems of the previous page: a multi-page score
+-- then needs strictly more pages, and going back to 0 restores the count.
+sample = "samples/ode_to_joy.abc"
+Engine.set_overlap 0
+base_pages, err = Engine.open sample, width, height
+assert base_pages, "open with overlap 0: #{err}"
+assert base_pages > 1, "sample is not multi-page (#{base_pages} pages)"
+Engine.set_overlap 1
+more_pages, err = Engine.open sample, width, height
+assert more_pages, "open with overlap 1: #{err}"
+assert more_pages > base_pages,
+  "overlap 1 did not add pages (#{base_pages} -> #{more_pages})"
+Engine.set_overlap 0
+again_pages, err = Engine.open sample, width, height
+assert again_pages, "open back with overlap 0: #{err}"
+assert again_pages == base_pages,
+  "overlap 0 did not restore the page count (#{base_pages} -> #{again_pages})"
+print "OK: overlap 1 added pages (#{base_pages} -> #{more_pages}), back to 0 gave #{again_pages}"
+
 read_file = (path) ->
   handle = assert io.open path, "r"
   text = handle\read "*a"
@@ -170,9 +189,10 @@ clear_file = (path) ->
   handle\close!
 
 -- Every `open` must be immediately preceded by `set parts reset`, the part
--- overrides, then `set scale` and `set text`.
-assert_sized_opens = (log, scale, text_scale, part_lines) ->
+-- overrides, then `set scale`, `set text` and `set overlap`.
+assert_sized_opens = (log, scale, text_scale, part_lines, overlap) ->
   part_lines = part_lines or {}
+  overlap = overlap or 0
   lines = {}
   for line in log\gmatch "[^\n]+"
     table.insert lines, line
@@ -181,6 +201,7 @@ assert_sized_opens = (log, scale, text_scale, part_lines) ->
     table.insert prefix, line
   table.insert prefix, "set scale #{string.format '%.2f', scale}"
   table.insert prefix, "set text #{string.format '%.2f', text_scale}"
+  table.insert prefix, "set overlap #{overlap}"
   opens = 0
   for i, line in ipairs lines
     continue unless line\match "^open "
@@ -243,12 +264,14 @@ Engine.set_part_sizes {}
 -- Fake engines for the two `page` reply formats: width 16, screen height 10.
 -- They answer the whole protocol, so a short or extra read would desync the
 -- next `version` reply and fail the assertions below.
-fake_script = (path, reply, bytes) ->
+fake_script = (path, reply, bytes, overlap_reply) ->
+  overlap_reply = overlap_reply or "ok"
   handle = assert io.open path, "w"
   handle\write [[#!/usr/bin/env bash
 while IFS= read -r line; do
   case "$line" in
     version) echo "ok fake" ;;
+    set*overlap*) printf '%s\n' 'OVERLAP_ANSWER' ;;
     set*) echo ok ;;
     open*) echo "ok 1" ;;
     page*)
@@ -259,7 +282,7 @@ while IFS= read -r line; do
     *) echo "err unknown command" ;;
   esac
 done
-]]\gsub("REPLY", reply)\gsub("BYTES", tostring bytes)
+]]\gsub("REPLY", reply)\gsub("BYTES", tostring bytes)\gsub("OVERLAP_ANSWER", overlap_reply)
   handle\close!
   os.execute "chmod +x #{path}"
 
@@ -295,7 +318,25 @@ assert again == "fake", "new-format page left the stream desynced: #{again or er
 print "OK: new 'ok <bytes> <H>' page reply accepted (H = 20 >= h = 10)"
 free_page bb
 
+-- A binary predating `set overlap` answers `err`: log it but still open.
+no_overlap_script = "tmp/fake-engine-no-overlap.sh"
+fake_script no_overlap_script, "ok 160", 160, "err unknown command"
+assert 0 == C.setenv("SCORETK_ENGRAVE_SERVE", no_overlap_script, 1),
+  "cannot use engine without overlap"
 Engine.close!
+Engine.set_sizes 1, 1
+Engine.set_overlap 2
+pages, err = Engine.open "samples/ode_to_joy.abc", 16, 10
+assert pages, "open despite unsupported overlap: #{err}"
+bb, page_h = Engine.page 0, 16, 10
+assert bb, "page with unsupported overlap: #{page_h}"
+again, err = Engine.version!
+assert again == "fake", "unsupported overlap left the stream desynced: #{again or err}"
+print "OK: engine 'err' on set overlap did not block the open"
+free_page bb
+Engine.set_overlap 0
+Engine.close!
+
 assert 0 == C.setenv("SCORETK_ENGRAVE_SERVE", exe, 1), "cannot restore SCORETK_ENGRAVE_SERVE"
 assert Engine.pid! == nil, "engine still running after close"
 print "OK: score_engine"

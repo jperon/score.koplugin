@@ -11,6 +11,8 @@
 #           "rotate"     ouvre le dialogue de réglages, actionne le bouton de
 #                        rotation et vérifie que la page est regravée aux
 #                        nouvelles dimensions (largeur/hauteur échangées)
+#           "overlap"    règle le recouvrement à 1 via le bouton du dialogue et
+#                        vérifie que le nombre de pages augmente après réouverture
 #           "dialog"     laisse le dialogue de réglages ouvert (capture)
 #           "close"      ferme le lecteur de partitions, vérifie que le moteur part
 #           "history"    affiche l'historique puis touche sa première entrée,
@@ -125,6 +127,7 @@ local Event = require("ui/event")
 local FileManager = require("apps/filemanager/filemanager")
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
+local Settings = require("score_settings")
 local Test = WidgetContainer:extend{ name = "zzscoretest" }
 local ctrl = os.getenv("SCORETK_SMOKE_CTRL")
 local open_path = os.getenv("SCORETK_SMOKE_OPEN")
@@ -175,6 +178,82 @@ local function rotate_via_dialog(viewer)
   if dlg then dlg:onClose() end
 end
 
+-- Ouvre le dialogue, presse son bouton "Overlap:", règle le spin à 1 avec son
+-- bouton Apply, puis note le nombre de pages avant/après réouverture.
+local function overlap_via_dialog(viewer)
+  -- Le recouvrement n'ajoute de page que sur la mise en page large, et seulement
+  -- avec des notes un peu plus grandes que le défaut du sample ; l'émulateur peut
+  -- démarrer dans les deux orientations et garder le réglage d'une exécution précédente.
+  -- On repart d'un état connu, sans modifier le réglage sauvegardé de l'échelle.
+  if viewer.w < viewer.h then viewer:rotate_view() end
+  local saved_note = viewer.note_scale
+  viewer.note_scale = 130
+  Settings.save_overlap(0)
+  viewer.overlap = 0
+  viewer:apply_sizes()
+  local before = viewer.pages or -1
+  viewer:show_size_dialog()
+  local dlg = viewer.size_dialog
+  local clicked = false
+  local buttons = dlg and dlg.button_table and dlg.button_table.buttons
+  if buttons then
+    for _, row in ipairs(buttons) do
+      for _, cell in ipairs(row) do
+        if type(cell.text) == "string" and cell.text:find("Overlap:", 1, true)
+          and cell.callback then
+          cell.callback()
+          clicked = true
+          break
+        end
+      end
+    end
+  end
+  local applied = false
+  local spin
+  for i = #UIManager._window_stack, 1, -1 do
+    local w = UIManager._window_stack[i].widget
+    if w and w.spin_frame and w.value_widget then spin = w break end
+  end
+  if spin then
+    spin.value_widget.value = 1
+    local buttons
+    for _, child in ipairs(spin.vgroup or {}) do
+      if child.buttons then
+        buttons = child
+        break
+      end
+      if child[1] and child[1].buttons then
+        buttons = child[1]
+        break
+      end
+    end
+    if buttons then
+      for _, row in ipairs(buttons.buttons) do
+        for _, cell in ipairs(row) do
+          if cell.text == spin.ok_text and cell.callback then
+            cell.callback()
+            applied = true
+            break
+          end
+        end
+      end
+    end
+  end
+  local f = io.open(ctrl .. "/overlap_state", "w")
+  if f then
+    f:write(string.format("%s %s %s w=%s h=%s note=%s ov=%s saved=%s spin=%s\n",
+      tostring(before), tostring(viewer.pages),
+      clicked and applied and "clicked" or "missing",
+      tostring(viewer.w), tostring(viewer.h), tostring(viewer.note_scale),
+      tostring(viewer.overlap), tostring(Settings.get_overlap()),
+      tostring(spin and spin.value)))
+    f:close()
+  end
+  viewer.note_scale = saved_note
+  viewer:apply_sizes()
+  if dlg then dlg:onClose() end
+end
+
 -- Point à toucher pour ouvrir la première entrée de l'historique, dans le
 -- repère de l'émulateur (le script ajoute le décalage de la fenêtre). Le menu
 -- peut être une liste ou la mosaïque de CoverBrowser : on part du premier
@@ -212,7 +291,7 @@ end
 function Test:init()
   self.opened = false
   self.poll = function()
-    for _, name in ipairs({ "suspend", "resume", "rotate", "close", "dialog" }) do
+    for _, name in ipairs({ "suspend", "resume", "rotate", "overlap", "close", "dialog" }) do
       local path = ctrl .. "/" .. name
       local f = io.open(path, "r")
       if f then
@@ -221,6 +300,9 @@ function Test:init()
         if name == "rotate" then
           local viewer = find_viewer()
           if viewer then rotate_via_dialog(viewer) end
+        elseif name == "overlap" then
+          local viewer = find_viewer()
+          if viewer then overlap_via_dialog(viewer) end
         elseif name == "dialog" then
           local viewer = find_viewer()
           if viewer then viewer:show_size_dialog() end
@@ -445,6 +527,29 @@ run_step() {
       echo "OK : rotation ${BROT} -> ${AROT}, page regravée ${AW}x${APH} (avant ${BW}x${BPH})"
       import -window root "$OUT/rotation.png"
       ;;
+    overlap)
+      # Le plugin de test presse le bouton "Overlap:" du dialogue, applique 1
+      # dans le SpinWidget et écrit les nombres de pages avant/après.
+      rm -f "$CTRL/overlap_state"
+      touch "$CTRL/overlap"
+      sleep 5
+      if [ ! -s "$CTRL/overlap_state" ]; then
+        echo "ÉCHEC : recouvrement non déclenché (état absent)" >&2
+        exit 1
+      fi
+      set -- $(cat "$CTRL/overlap_state")
+      BEFORE=$1; AFTER=$2; CLICKED=$3
+      if [ "$CLICKED" != "clicked" ]; then
+        echo "ÉCHEC : bouton Overlap ou SpinWidget introuvable dans le dialogue" >&2
+        exit 1
+      fi
+      if [ "$AFTER" -le "$BEFORE" ]; then
+        echo "ÉCHEC : recouvrement 1 n'a pas ajouté de page ($*)" >&2
+        exit 1
+      fi
+      echo "OK : recouvrement 1 appliqué via le dialogue, pages $BEFORE -> $AFTER"
+      import -window root "$OUT/overlap.png"
+      ;;
     close)
       # Fermeture via onClose (indépendante de l'orientation courante) : on
       # vérifie aussi que le mode de KOReader d'avant ouverture est restauré.
@@ -500,6 +605,7 @@ run_step() {
 }
 if [ "$#" -eq 0 ]; then
   set -- "click 650 600" "shot page_suivante" "rotate" "shot apres_rotation" \
+       "overlap" "shot apres_overlap" \
        "suspend" "resume" "shot apres_reveil" "click 150 600" \
        "shot page_precedente" "close" "history"
 fi

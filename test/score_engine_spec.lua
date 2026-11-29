@@ -142,6 +142,23 @@ local restored_page = ffi.string(ffi.cast("const char *", bb.data), width * page
 assert(restored_page == base_page, "clearing part sizes did not restore the exact page")
 print("OK: set_part_sizes {} restored the default page")
 free_page(bb)
+local sample = "samples/ode_to_joy.abc"
+Engine.set_overlap(0)
+local base_pages
+base_pages, err = Engine.open(sample, width, height)
+assert(base_pages, "open with overlap 0: " .. tostring(err))
+assert(base_pages > 1, "sample is not multi-page (" .. tostring(base_pages) .. " pages)")
+Engine.set_overlap(1)
+local more_pages
+more_pages, err = Engine.open(sample, width, height)
+assert(more_pages, "open with overlap 1: " .. tostring(err))
+assert(more_pages > base_pages, "overlap 1 did not add pages (" .. tostring(base_pages) .. " -> " .. tostring(more_pages) .. ")")
+Engine.set_overlap(0)
+local again_pages
+again_pages, err = Engine.open(sample, width, height)
+assert(again_pages, "open back with overlap 0: " .. tostring(err))
+assert(again_pages == base_pages, "overlap 0 did not restore the page count (" .. tostring(base_pages) .. " -> " .. tostring(again_pages) .. ")")
+print("OK: overlap 1 added pages (" .. tostring(base_pages) .. " -> " .. tostring(more_pages) .. "), back to 0 gave " .. tostring(again_pages))
 local read_file
 read_file = function(path)
   local handle = assert(io.open(path, "r"))
@@ -155,8 +172,9 @@ clear_file = function(path)
   return handle:close()
 end
 local assert_sized_opens
-assert_sized_opens = function(log, scale, text_scale, part_lines)
+assert_sized_opens = function(log, scale, text_scale, part_lines, overlap)
   part_lines = part_lines or { }
+  overlap = overlap or 0
   local lines = { }
   for line in log:gmatch("[^\n]+") do
     table.insert(lines, line)
@@ -170,6 +188,7 @@ assert_sized_opens = function(log, scale, text_scale, part_lines)
   end
   table.insert(prefix, "set scale " .. tostring(string.format('%.2f', scale)))
   table.insert(prefix, "set text " .. tostring(string.format('%.2f', text_scale)))
+  table.insert(prefix, "set overlap " .. tostring(overlap))
   local opens = 0
   for i, line in ipairs(lines) do
     local _continue_0 = false
@@ -239,12 +258,14 @@ assert(0 == C.setenv("SCORETK_ENGRAVE_SERVE", exe, 1), "cannot restore SCORETK_E
 Engine.set_sizes(1, 1)
 Engine.set_part_sizes({ })
 local fake_script
-fake_script = function(path, reply, bytes)
+fake_script = function(path, reply, bytes, overlap_reply)
+  overlap_reply = overlap_reply or "ok"
   handle = assert(io.open(path, "w"))
   handle:write(([[#!/usr/bin/env bash
 while IFS= read -r line; do
   case "$line" in
     version) echo "ok fake" ;;
+    set*overlap*) printf '%s\n' 'OVERLAP_ANSWER' ;;
     set*) echo ok ;;
     open*) echo "ok 1" ;;
     page*)
@@ -255,7 +276,7 @@ while IFS= read -r line; do
     *) echo "err unknown command" ;;
   esac
 done
-]]):gsub("REPLY", reply):gsub("BYTES", tostring(bytes)))
+]]):gsub("REPLY", reply):gsub("BYTES", tostring(bytes)):gsub("OVERLAP_ANSWER", overlap_reply))
   handle:close()
   return os.execute("chmod +x " .. tostring(path))
 end
@@ -289,6 +310,21 @@ again, err = Engine.version()
 assert(again == "fake", "new-format page left the stream desynced: " .. tostring(again or err))
 print("OK: new 'ok <bytes> <H>' page reply accepted (H = 20 >= h = 10)")
 free_page(bb)
+local no_overlap_script = "tmp/fake-engine-no-overlap.sh"
+fake_script(no_overlap_script, "ok 160", 160, "err unknown command")
+assert(0 == C.setenv("SCORETK_ENGRAVE_SERVE", no_overlap_script, 1), "cannot use engine without overlap")
+Engine.close()
+Engine.set_sizes(1, 1)
+Engine.set_overlap(2)
+pages, err = Engine.open("samples/ode_to_joy.abc", 16, 10)
+assert(pages, "open despite unsupported overlap: " .. tostring(err))
+bb, page_h = Engine.page(0, 16, 10)
+assert(bb, "page with unsupported overlap: " .. tostring(page_h))
+again, err = Engine.version()
+assert(again == "fake", "unsupported overlap left the stream desynced: " .. tostring(again or err))
+print("OK: engine 'err' on set overlap did not block the open")
+free_page(bb)
+Engine.set_overlap(0)
 Engine.close()
 assert(0 == C.setenv("SCORETK_ENGRAVE_SERVE", exe, 1), "cannot restore SCORETK_ENGRAVE_SERVE")
 assert(Engine.pid() == nil, "engine still running after close")
