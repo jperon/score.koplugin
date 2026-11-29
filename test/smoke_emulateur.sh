@@ -211,7 +211,7 @@ end
 function Test:init()
   self.opened = false
   self.poll = function()
-    for _, name in ipairs({ "suspend", "resume", "rotate" }) do
+    for _, name in ipairs({ "suspend", "resume", "rotate", "close" }) do
       local path = ctrl .. "/" .. name
       local f = io.open(path, "r")
       if f then
@@ -220,6 +220,16 @@ function Test:init()
         if name == "rotate" then
           local viewer = find_viewer()
           if viewer then rotate_via_dialog(viewer) end
+        elseif name == "close" then
+          local viewer = find_viewer()
+          local original = viewer and viewer.original_rotation or -1
+          local before = Screen:getRotationMode()
+          if viewer then viewer:onClose() end
+          local f = io.open(ctrl .. "/close_state", "w")
+          if f then
+            f:write(original, " ", before, " ", Screen:getRotationMode(), "\n")
+            f:close()
+          end
         else
           UIManager:broadcastEvent(Event:new(name == "suspend" and "Suspend" or "Resume"))
         end
@@ -428,14 +438,25 @@ run_step() {
       import -window root "$OUT/rotation.png"
       ;;
     close)
-      # Tap dans la bande du haut du lecteur : il se ferme.
-      click 400 50
-      sleep 1
+      # Fermeture via onClose (indépendante de l'orientation courante) : on
+      # vérifie aussi que le mode de KOReader d'avant ouverture est restauré.
+      rm -f "$CTRL/close_state"
+      touch "$CTRL/close"
+      sleep 2
       if engine_running; then
         echo "ÉCHEC : moteur encore vivant après fermeture du lecteur" >&2
         exit 1
       fi
-      echo "OK : lecteur de partitions fermé, moteur arrêté"
+      if [ ! -s "$CTRL/close_state" ]; then
+        echo "ÉCHEC : état de rotation après fermeture illisible" >&2
+        exit 1
+      fi
+      set -- $(cat "$CTRL/close_state")
+      if [ "$1" = "-1" ] || [ "$3" != "$1" ]; then
+        echo "ÉCHEC : rotation d'origine non restaurée ($*)" >&2
+        exit 1
+      fi
+      echo "OK : lecteur fermé, moteur arrêté, rotation $2 -> $3 restaurée ($1)"
       ;;
     history)
       # Rafraîchit l'historique (le score vient d'y être ajouté) et récupère le
