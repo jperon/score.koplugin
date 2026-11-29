@@ -374,8 +374,7 @@ do
     end
     local bar_h = max(2, Screen:scaleBySize(BAR_HEIGHT))
     return Geom:new({
-      x = left
-    }, {
+      x = left,
       y = math.floor(y + icon.y + icon.h / 2 - bar_h / 2),
       w = bar_w,
       h = bar_h

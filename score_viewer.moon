@@ -319,9 +319,12 @@ Viewer = with InputContainer\extend
     bar_w = right - left
     return nil if bar_w < 8
     bar_h = max 2, Screen\scaleBySize(BAR_HEIGHT)
-    Geom\new x: left,
-      y: math.floor(y + icon.y + icon.h / 2 - bar_h / 2),
-      w: bar_w, h: bar_h
+    Geom\new {
+      x: left
+      y: math.floor(y + icon.y + icon.h / 2 - bar_h / 2)
+      w: bar_w
+      h: bar_h
+    }
 
   .draw_indicator = (target, x, y) =>
     face = Font\getFace "smallinfofont"
