@@ -385,6 +385,36 @@ again, err = Engine.version!
 assert again == "fake", "measures err left the stream desynced: #{again or err}"
 Engine.close!
 
+-- Pure ratio → page helper, with simulated `measures` replies. The three
+-- pages hold ordinals 1..4, 5..8 and 9..12 (total 12).
+replies = {
+  { 1, 4, 12 }
+  { 5, 8, 12 }
+  { 9, 12, 12 }
+}
+probes = {}
+cached_fn = (n) ->
+  probes[#probes + 1] = n
+  unpack replies[n + 1]
+page, exact = Engine.page_for_ratio 0, 3, cached_fn
+assert exact and page == 0, "ratio 0 gave page #{page} (exact #{tostring exact})"
+page, exact = Engine.page_for_ratio 0.5, 3, cached_fn
+assert exact and page == 1, "ratio 0.5 gave page #{page} (exact #{tostring exact})"
+page, exact = Engine.page_for_ratio 0.99, 3, cached_fn
+assert exact and page == 2, "ratio 0.99 gave page #{page} (exact #{tostring exact})"
+assert #probes <= 9, "binary search probed too many pages (#{#probes})"
+print "OK: page_for_ratio mapped 0 / 0.5 / 0.99 to pages 0 / 1 / 2"
+
+-- An old engine has no measures: fall back to ceil(ratio * pages) - 1.
+no_measures = -> nil
+page, exact = Engine.page_for_ratio 0.5, 4, no_measures
+assert page == 1 and exact == false, "fallback gave #{page} (exact #{tostring exact})"
+page, exact = Engine.page_for_ratio 1, 4, no_measures
+assert page == 3, "ratio 1 fallback gave #{page}"
+page, exact = Engine.page_for_ratio(-1, 4, no_measures)
+assert page == 0, "ratio -1 fallback gave #{page}"
+print "OK: page_for_ratio fell back to ceil(ratio * pages) - 1"
+
 assert 0 == C.setenv("SCORETK_ENGRAVE_SERVE", exe, 1), "cannot restore SCORETK_ENGRAVE_SERVE"
 assert Engine.pid! == nil, "engine still running after close"
 print "OK: score_engine"

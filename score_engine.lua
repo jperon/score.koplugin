@@ -8,8 +8,11 @@ st_signal_handler_t signal(int, st_signal_handler_t);
 pcall(function()
   return C.signal(13, ffi.cast("st_signal_handler_t", 1))
 end)
-local max
-max = math.max
+local max, min
+do
+  local _obj_0 = math
+  max, min = _obj_0.max, _obj_0.min
+end
 local OPEN_TIMEOUT = 30000
 local PAGE_TIMEOUT = 10000
 local VERSION_TIMEOUT = 5000
@@ -526,6 +529,40 @@ M = {
       return nil, "unexpected measures reply: " .. tostring(payload)
     end
     return tonumber(first_text), tonumber(last_text), tonumber(total_text)
+  end,
+  page_for_ratio = function(ratio, pages, measure_fn)
+    if not (pages and pages > 0) then
+      return 0, false
+    end
+    ratio = max(0, min(1, tonumber(ratio) or 0))
+    local first, last, total = measure_fn(0)
+    if first and last and total and total > 0 then
+      local target = math.ceil(ratio * total)
+      if target < 1 then
+        target = 1
+      end
+      local lo, hi = 0, pages - 1
+      local exact = true
+      while lo < hi do
+        local mid = math.floor((lo + hi) / 2)
+        local _, mid_last = measure_fn(mid)
+        if not (mid_last) then
+          exact = false
+          break
+        end
+        if mid_last >= target then
+          hi = mid
+        else
+          lo = mid + 1
+        end
+      end
+      if exact then
+        return lo, true
+      end
+    end
+    local page = math.ceil(ratio * pages) - 1
+    page = max(0, min(pages - 1, page))
+    return page, false
   end,
   version = function()
     local line, err = request("version", VERSION_TIMEOUT)

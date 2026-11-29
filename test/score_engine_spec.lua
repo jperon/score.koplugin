@@ -362,6 +362,48 @@ print("OK: engine 'err' on measures reported as fallback: " .. tostring(fallback
 again, err = Engine.version()
 assert(again == "fake", "measures err left the stream desynced: " .. tostring(again or err))
 Engine.close()
+local replies = {
+  {
+    1,
+    4,
+    12
+  },
+  {
+    5,
+    8,
+    12
+  },
+  {
+    9,
+    12,
+    12
+  }
+}
+local probes = { }
+local cached_fn
+cached_fn = function(n)
+  probes[#probes + 1] = n
+  return unpack(replies[n + 1])
+end
+local page, exact = Engine.page_for_ratio(0, 3, cached_fn)
+assert(exact and page == 0, "ratio 0 gave page " .. tostring(page) .. " (exact " .. tostring(tostring(exact)) .. ")")
+page, exact = Engine.page_for_ratio(0.5, 3, cached_fn)
+assert(exact and page == 1, "ratio 0.5 gave page " .. tostring(page) .. " (exact " .. tostring(tostring(exact)) .. ")")
+page, exact = Engine.page_for_ratio(0.99, 3, cached_fn)
+assert(exact and page == 2, "ratio 0.99 gave page " .. tostring(page) .. " (exact " .. tostring(tostring(exact)) .. ")")
+assert(#probes <= 9, "binary search probed too many pages (" .. tostring(#probes) .. ")")
+print("OK: page_for_ratio mapped 0 / 0.5 / 0.99 to pages 0 / 1 / 2")
+local no_measures
+no_measures = function()
+  return nil
+end
+page, exact = Engine.page_for_ratio(0.5, 4, no_measures)
+assert(page == 1 and exact == false, "fallback gave " .. tostring(page) .. " (exact " .. tostring(tostring(exact)) .. ")")
+page, exact = Engine.page_for_ratio(1, 4, no_measures)
+assert(page == 3, "ratio 1 fallback gave " .. tostring(page))
+page, exact = Engine.page_for_ratio(-1, 4, no_measures)
+assert(page == 0, "ratio -1 fallback gave " .. tostring(page))
+print("OK: page_for_ratio fell back to ceil(ratio * pages) - 1")
 assert(0 == C.setenv("SCORETK_ENGRAVE_SERVE", exe, 1), "cannot restore SCORETK_ENGRAVE_SERVE")
 assert(Engine.pid() == nil, "engine still running after close")
 return print("OK: score_engine")

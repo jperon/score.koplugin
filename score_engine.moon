@@ -23,7 +23,7 @@ st_signal_handler_t signal(int, st_signal_handler_t);
 ]]
 pcall -> C.signal(13, ffi.cast("st_signal_handler_t", 1)) -- SIGPIPE
 
-import max from math
+import max, min from math
 
 OPEN_TIMEOUT = 30000      -- ms; engraving a large score
 PAGE_TIMEOUT = 10000      -- ms; one page render
@@ -406,6 +406,38 @@ M = {
     first_text, last_text, total_text = payload\match "^%s*(%d+)%s+(%d+)%s+(%d+)%s*$"
     return nil, "unexpected measures reply: #{payload}" unless first_text
     tonumber(first_text), tonumber(last_text), tonumber(total_text)
+
+  -- Pure helper used by the viewer's progress bar: a position in [0, 1] gives
+  -- a 0-based page index. `measure_fn(page)` returns first, last, total (1-based
+  -- ordinals), or nil on an engine without `measures`. Since first/last grow
+  -- with the page, the page holding a measure is found by binary search; all
+  -- replies are expected to come from a cache supplied by the caller.
+  -- Returns `page, exact`: `exact` is false on an old engine / failed probe,
+  -- where page arithmetic is used instead.
+  page_for_ratio: (ratio, pages, measure_fn) ->
+    return 0, false unless pages and pages > 0
+    ratio = max 0, min 1, tonumber(ratio) or 0
+    first, last, total = measure_fn 0
+    if first and last and total and total > 0
+      target = math.ceil(ratio * total)
+      target = 1 if target < 1
+      lo, hi = 0, pages - 1
+      exact = true
+      while lo < hi
+        mid = math.floor((lo + hi) / 2)
+        _, mid_last = measure_fn mid
+        unless mid_last
+          exact = false
+          break
+        if mid_last >= target
+          hi = mid
+        else
+          lo = mid + 1
+      if exact
+        return lo, true
+    page = math.ceil(ratio * pages) - 1
+    page = max 0, min(pages - 1, page)
+    page, false
 
   version: ->
     line, err = request "version", VERSION_TIMEOUT
