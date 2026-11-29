@@ -319,7 +319,7 @@ do
   end
   _with_0.onShow = function(self)
     UIManager:setDirty(self, function()
-      return "ui", widget_frame.dimen
+      return "ui", self.widget_frame.dimen
     end)
     return true
   end

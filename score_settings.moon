@@ -281,7 +281,7 @@ SettingsDialog = with FocusManager\extend
 
   .onShow = =>
     UIManager\setDirty @, ->
-      "ui", widget_frame.dimen
+      "ui", @widget_frame.dimen
     true
 
   .onClose = =>
