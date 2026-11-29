@@ -21,9 +21,8 @@
 #           "close"      ferme le lecteur de partitions, vérifie que le moteur part
 #           "history"    affiche l'historique puis touche sa première entrée,
 #                        vérifie que la partition se rouvre dans le lecteur
-#           "footer"     touche deux fois le milieu de la bande du bas et
-#                        vérifie que barre, indication et icône se masquent et
-#                        se réaffichent ensemble, sans changer de page
+#           "footer"     clic à 75 % de la barre (page changée), appui long dans
+#                        la bande (masqué, aucun dialogue), puis clic (visible)
 #
 # La partition de test est ouverte SANS passer par le menu du plugin : reader.lua
 # est lancé sur samples/ (gestionnaire de fichiers), et un plugin de test demande
@@ -158,39 +157,96 @@ end
 
 local ffi = require("ffi")
 local C = ffi.C
+local Score_engine = require("score_engine")
 require("ffi/linux_input_h")
 
--- Cherche un point de la fenêtre (repère Xvfb, décalée de 34 px en y) dont les
--- hooks d'entrée de KOReader — qui changent avec la rotation — le ramènent dans
--- la bande du bas du visualiseur, hors de la zone de l'icône.
-local function footer_tap_point(viewer)
-  local top = viewer.h - viewer:footer_height()
+-- Coordonnées logiques vues du visualiseur pour un point de la fenêtre Xvfb
+-- (décalée de 34 px en y), après les hooks d'entrée et la rotation des gestes.
+local function logical_from_root(rx, ry)
+  local ex = { type = C.EV_ABS, code = C.ABS_MT_POSITION_X, value = rx }
+  local ey = { type = C.EV_ABS, code = C.ABS_MT_POSITION_Y, value = ry - 34 }
+  Device.input:eventAdjustHook(ex)
+  Device.input:eventAdjustHook(ey)
+  local ges = { ges = "tap", pos = { x = ex.value, y = ey.value } }
+  Device.input.gesture_detector:adjustGesCoordinate(ges)
+  return ges.pos.x, ges.pos.y
+end
+
+-- Premier point de la fenêtre dont la position logique satisfait le prédicat.
+local function tap_point_where(accept)
   for ry = 20, 1100, 10 do
     for rx = 20, 1100, 10 do
-      local ex = { type = C.EV_ABS, code = C.ABS_MT_POSITION_X, value = rx }
-      local ey = { type = C.EV_ABS, code = C.ABS_MT_POSITION_Y, value = ry - 34 }
-      Device.input:eventAdjustHook(ex)
-      Device.input:eventAdjustHook(ey)
-      local ges = { ges = "tap", pos = { x = ex.value, y = ey.value } }
-      Device.input.gesture_detector:adjustGesCoordinate(ges)
-      local gx, gy = ges.pos.x, ges.pos.y
-      if gx >= 10 and gx <= viewer.w - 10 and gy >= top + 5 and gy <= viewer.h - 5
-        and not viewer:in_icon_zone(gx, gy) then
-        return rx, ry
-      end
+      local gx, gy = logical_from_root(rx, ry)
+      if accept(gx, gy) then return rx, ry end
     end
   end
 end
 
--- État du pied de page et point à toucher, calculés depuis le widget lui-même.
+local function band_point(viewer)
+  local top = viewer.h - viewer:footer_height()
+  return tap_point_where(function(gx, gy)
+    return gx >= 10 and gx <= viewer.w - 10 and gy >= top + 5 and gy <= viewer.h - 5
+      and not viewer:in_icon_zone(gx, gy)
+  end)
+end
+
+local function bar_point(viewer, ratio)
+  local rect = viewer:bar_dimen()
+  if not rect then return end
+  local tx = rect.x + ratio * rect.w
+  local ty = rect.y + rect.h / 2
+  return tap_point_where(function(gx, gy)
+    return math.abs(gx - tx) <= 8 and math.abs(gy - ty) <= 8
+      and not viewer:in_icon_zone(gx, gy)
+  end)
+end
+
+local function modal_count()
+  local n = 0
+  for _, entry in ipairs(UIManager._window_stack) do
+    local w = entry.widget
+    if w and w.modal and w.name ~= "score_viewer" then n = n + 1 end
+  end
+  return n
+end
+
+-- État du pied de page, points à toucher et cible calculée en linéaire (sans
+-- passer par page_for_ratio, qui est justement le code testé).
 local function write_footer_state(viewer, path)
-  local x, y = footer_tap_point(viewer)
+  local bx, by = band_point(viewer)
+  local nx, ny = bar_point(viewer, 0.75)
+  local rect = viewer:bar_dimen()
+  local target, expected, total, first, last = -1, -1, -1, -1, -1
+  local f0, l0, t0 = Score_engine.measures(0)
+  if f0 and l0 and t0 then
+    total = t0
+    target = math.ceil(0.75 * t0)
+    if target < 1 then target = 1 end
+    first, last = viewer.measure_first, viewer.measure_last
+    for p = 0, (viewer.pages or 0) - 1 do
+      local _, lp = Score_engine.measures(p)
+      if lp and lp >= target then
+        expected = p
+        break
+      end
+    end
+  else
+    expected = math.ceil(0.75 * (viewer.pages or 0)) - 1
+    if expected < 0 then expected = 0 end
+    if expected > (viewer.pages or 1) - 1 then expected = (viewer.pages or 1) - 1 end
+  end
   local f = io.open(path, "w")
   if f then
-    f:write(string.format("%s %s %s %s %s\n",
+    f:write(string.format(
+      "%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n",
       tostring(viewer.footer_visible),
       tostring(G_reader_settings:readSetting(Settings.FOOTER_KEY)),
-      tostring(viewer.page), tostring(x or -1), tostring(y or -1)))
+      tostring(viewer.page), tostring(bx or -1), tostring(by or -1),
+      tostring(rect and rect.x or -1), tostring(rect and rect.w or -1),
+      tostring(rect and rect.y or -1), tostring(nx or -1), tostring(ny or -1),
+      tostring(expected), tostring(target), tostring(total),
+      tostring(first), tostring(last), tostring(viewer.pages or -1),
+      tostring(modal_count())))
     f:close()
   end
 end
@@ -399,7 +455,7 @@ end
 function Test:init()
   self.opened = false
   self.poll = function()
-    for _, name in ipairs({ "suspend", "resume", "rotate", "overlap", "sizes", "close", "dialog", "footer_reset", "footer_state" }) do
+    for _, name in ipairs({ "suspend", "resume", "rotate", "overlap", "sizes", "close", "dialog", "footer_reset", "footer_state", "footer_park" }) do
       local path = ctrl .. "/" .. name
       local f = io.open(path, "r")
       if f then
@@ -426,6 +482,26 @@ function Test:init()
         elseif name == "footer_state" then
           local viewer = find_viewer()
           if viewer then write_footer_state(viewer, ctrl .. "/footer_state_out") end
+        elseif name == "footer_park" then
+          -- Se garer sur une page différente de la cible pour que la recherche
+          -- par la barre ait bien un changement de page à effectuer.
+          local viewer = find_viewer()
+          local fp = io.open(ctrl .. "/footer_park_arg", "r")
+          local avoid = fp and tonumber(fp:read("*n")) or -1
+          if fp then fp:close() os.remove(ctrl .. "/footer_park_arg") end
+          if viewer then
+            local target = (viewer.pages or 1) - 1
+            if target == avoid and target > 0 then target = 0 end
+            local guard = 0
+            while viewer.page > target and guard < 20 do
+              viewer:turn(-1)
+              guard = guard + 1
+            end
+            while viewer.page < target and guard < 20 do
+              viewer:turn(1)
+              guard = guard + 1
+            end
+          end
         elseif name == "close" then
           local viewer = find_viewer()
           local original = viewer and viewer.original_rotation or -1
@@ -716,44 +792,75 @@ run_step() {
       import -window root "$OUT/sizes.png"
       ;;
     footer)
-      # Le plugin remet l'état à visible, puis on touche deux fois le milieu de
-      # la bande du bas comme le ferait le doigt : les trois éléments du pied
-      # disparaissent et reviennent ensemble, la page ne change pas.
+      # (1) vrai clic à 75 % de la barre : la page doit changer et contenir la
+      # mesure visée ; (2) vrai appui long dans la bande : masquage, réglage
+      # enregistré, aucun dialogue ; (3) vrai clic : réaffichage.
       touch "$CTRL/footer_reset"
       sleep 1
       BEFORE=$(footer_read)
-      if [ -z "$BEFORE" ]; then
-        echo "ÉCHEC : état du pied de page illisible" >&2
-        exit 1
-      fi
+      [ -n "$BEFORE" ] || { echo "ÉCHEC : état du pied de page illisible" >&2; exit 1; }
       set -- $BEFORE
-      BV=$1; BS=$2; BP=$3; FX=$4; FY=$5
-      if [ "$BV" != "true" ] || [ "$BS" != "true" ]; then
+      if [ "$1" != "true" ] || [ "$2" != "true" ]; then
         echo "ÉCHEC : pied de page initial masqué ($BEFORE)" >&2
         exit 1
       fi
-      [ "$FX" -ge 0 ] && [ "$FY" -ge 0 ] || {
-        echo "ÉCHEC : point de la bande du bas introuvable" >&2
+      FX=$4; FY=$5; FX75=${9}; FY75=${10}
+      EXP=${11}; TARGET=${12}; TOTAL=${13}; BW=${7}
+      case "$FX$FY$FX75$FY75$EXP$TARGET" in
+        *-*) echo "ÉCHEC : géométrie du pied de page introuvable ($BEFORE)" >&2; exit 1 ;;
+      esac
+      echo "$EXP" > "$CTRL/footer_park_arg"
+      touch "$CTRL/footer_park"
+      sleep 2
+      PARKED=$(footer_read)
+      set -- $PARKED
+      PARKPAGE=$3
+      if [ "$PARKPAGE" = "$EXP" ]; then
+        echo "ÉCHEC : page de départ égale à la cible ($PARKED)" >&2
         exit 1
-      }
-      xdotool mousemove "$FX" "$FY" click 1
+      fi
+      xdotool mousemove "$FX75" "$FY75" click 1
+      sleep 2
+      NAV=$(footer_read)
+      set -- $NAV
+      NAVPAGE=$3; NAVFIRST=${14}; NAVLAST=${15}
+      if [ "$NAVPAGE" != "$EXP" ] || [ "$NAVPAGE" = "$PARKPAGE" ]; then
+        echo "ÉCHEC : recherche à 75 % : page $PARKPAGE -> $NAVPAGE, attendue $EXP ($NAV)" >&2
+        exit 1
+      fi
+      if [ "$TOTAL" -gt 0 ]; then
+        if [ "$NAVFIRST" -gt "$TARGET" ] || [ "$NAVLAST" -lt "$TARGET" ]; then
+          echo "ÉCHEC : mesure $TARGET hors de la page $NAVPAGE ($NAVFIRST/$NAVLAST) ($NAV)" >&2
+          exit 1
+        fi
+      fi
+      echo "OK : clic à 75 % de la barre (${BW}px) -> page $PARKPAGE -> $NAVPAGE, mesure $TARGET/$TOTAL"
+      import -window root "$OUT/footer_nav.png"
+
+      xdotool mousemove "$FX" "$FY" mousedown 1
+      sleep 1.5
+      xdotool mouseup 1
       sleep 2
       HIDDEN=$(footer_read)
       set -- $HIDDEN
-      if [ "$1" != "false" ] || [ "$2" != "false" ] || [ "$3" != "$BP" ]; then
-        echo "ÉCHEC : bascule vers masqué échouée ($BEFORE -> $HIDDEN)" >&2
+      if [ "$1" != "false" ] || [ "$2" != "false" ] || [ "$3" != "$NAVPAGE" ] \
+         || [ "${17}" != "0" ]; then
+        echo "ÉCHEC : appui long n'a pas masqué le pied ($HIDDEN)" >&2
         exit 1
       fi
+      echo "OK : appui long dans la bande -> masqué, réglage enregistré, aucun dialogue"
       import -window root "$OUT/footer_hidden.png"
+
       xdotool mousemove "$FX" "$FY" click 1
       sleep 2
       SHOWN=$(footer_read)
       set -- $SHOWN
-      if [ "$1" != "true" ] || [ "$2" != "true" ] || [ "$3" != "$BP" ]; then
-        echo "ÉCHEC : bascule vers visible échouée ($HIDDEN -> $SHOWN)" >&2
+      if [ "$1" != "true" ] || [ "$2" != "true" ] || [ "$3" != "$NAVPAGE" ] \
+         || [ "${17}" != "0" ]; then
+        echo "ÉCHEC : appui court n'a pas réaffiché le pied ($SHOWN)" >&2
         exit 1
       fi
-      echo "OK : pied de page masqué puis visible au tap ($FX,$FY), page $BP inchangée"
+      echo "OK : appui court dans la bande masquée -> visible, page $NAVPAGE inchangée"
       import -window root "$OUT/footer_visible.png"
       ;;
     close)
