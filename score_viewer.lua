@@ -57,6 +57,7 @@ do
     self.measure_first = nil
     self.measure_last = nil
     self.measure_total = nil
+    self.measures_cache = { }
     self.parts = { }
     Score_engine.set_sizes(Settings.note_factor(), Settings.text_factor())
     Score_engine.set_part_sizes(self.part_sizes)
@@ -140,6 +141,7 @@ do
     self.measure_first = nil
     self.measure_last = nil
     self.measure_total = nil
+    self.measures_cache = { }
     local bb, page_h = Score_engine.page(self.page, self.w, self.h)
     if bb then
       if self.buffer then
@@ -154,13 +156,47 @@ do
       return self:show_restore_error(page_h)
     end
   end
+  _with_0.measure_at = function(self, n)
+    local cached = self.measures_cache[n]
+    if cached then
+      return cached[1], cached[2], cached[3]
+    end
+    local first, last, total = Score_engine.measures(n)
+    if first then
+      self.measures_cache[n] = {
+        first,
+        last,
+        total
+      }
+    end
+    return first, last, total
+  end
   _with_0.read_measures = function(self)
-    local first, last, total = Score_engine.measures(self.page)
+    local first, last, total = self:measure_at(self.page)
     if first then
       self.measure_first = first
       self.measure_last = last
       self.measure_total = total
     end
+    return true
+  end
+  _with_0.go_to_ratio = function(self, ratio)
+    if self.pages <= 0 or self.suspended or self.error or self.needs_restore then
+      return false
+    end
+    local viewer = self
+    local measure_fn
+    measure_fn = function(n)
+      return viewer:measure_at(n)
+    end
+    local page = Score_engine.page_for_ratio(ratio, self.pages, measure_fn)
+    page = max(0, min(self.pages - 1, page))
+    if page == self.page then
+      return false
+    end
+    self.page = page
+    self:render_current()
+    UIManager:setDirty(self, self.refresh_mode)
     return true
   end
   _with_0.footer_height = function(self)
@@ -313,14 +349,41 @@ do
       h = size
     })
   end
+  _with_0.indicator_text = function(self)
+    if self.measure_first and self.measure_total then
+      return tostring(self.measure_first) .. " / " .. tostring(self.measure_total)
+    else
+      return tostring(self.page + 1) .. " / " .. tostring(self.pages)
+    end
+  end
+  _with_0.bar_dimen = function(self, x, y)
+    if x == nil then
+      x = 0
+    end
+    if y == nil then
+      y = 0
+    end
+    local face = Font:getFace("smallinfofont")
+    local width = math.floor((RenderText:sizeUtf8Text(0, self.w, face, self:indicator_text(), true)).x)
+    local icon = self:icon_dimen()
+    local left = math.floor(x + width + 2 * ICON_MARGIN + 5)
+    local right = math.floor(x + icon.x - ICON_MARGIN)
+    local bar_w = right - left
+    if bar_w < 8 then
+      return nil
+    end
+    local bar_h = max(2, Screen:scaleBySize(BAR_HEIGHT))
+    return Geom:new({
+      x = left
+    }, {
+      y = math.floor(y + icon.y + icon.h / 2 - bar_h / 2),
+      w = bar_w,
+      h = bar_h
+    })
+  end
   _with_0.draw_indicator = function(self, target, x, y)
     local face = Font:getFace("smallinfofont")
-    local text = nil
-    if self.measure_first and self.measure_total then
-      text = tostring(self.measure_first) .. " / " .. tostring(self.measure_total)
-    else
-      text = tostring(self.page + 1) .. " / " .. tostring(self.pages)
-    end
+    local text = self:indicator_text()
     local width = math.floor((RenderText:sizeUtf8Text(0, self.w, face, text, true)).x)
     local left = x + ICON_MARGIN
     local top = y + self.h - face.size - ICON_MARGIN
@@ -329,30 +392,24 @@ do
     local icon = self:get_settings_icon()
     local dimen = self:icon_dimen()
     icon:paintTo(target, x + dimen.x, y + dimen.y)
-    return self:draw_progress(target, x, y, (left - 5 + width + 10), (x + dimen.x))
-  end
-  _with_0.draw_progress = function(self, target, x, y, start_edge, end_edge)
-    local left = math.floor(start_edge + ICON_MARGIN)
-    local right = math.floor(end_edge - ICON_MARGIN)
-    local bar_w = right - left
-    if bar_w < 8 then
+    local rect = self:bar_dimen(x, y)
+    if not (rect) then
       return 
     end
-    local bar_h = max(2, Screen:scaleBySize(BAR_HEIGHT))
-    local icon = self:icon_dimen()
-    local top = math.floor(y + icon.y + icon.h / 2 - bar_h / 2)
     local fraction = 0
     if self.measure_last and self.measure_total then
       fraction = self.measure_last / self.measure_total
     elseif self.pages > 0 then
       fraction = (self.page + 1) / self.pages
     end
-    fraction = max(0, min(1, fraction))
-    target:paintRect(left, top, bar_w, bar_h, Blitbuffer.COLOR_BLACK)
-    target:paintRect(left + 1, top + 1, bar_w - 2, bar_h - 2, Blitbuffer.COLOR_WHITE)
-    local fill_w = math.floor((bar_w - 2) * fraction)
+    return self:draw_progress(target, rect, (max(0, min(1, fraction))))
+  end
+  _with_0.draw_progress = function(self, target, rect, fraction)
+    target:paintRect(rect.x, rect.y, rect.w, rect.h, Blitbuffer.COLOR_BLACK)
+    target:paintRect(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2, Blitbuffer.COLOR_WHITE)
+    local fill_w = math.floor((rect.w - 2) * fraction)
     if fill_w > 0 then
-      return target:paintRect(left + 1, top + 1, fill_w, bar_h - 2, Blitbuffer.COLOR_DARK_GRAY)
+      return target:paintRect(rect.x + 1, rect.y + 1, fill_w, rect.h - 2, Blitbuffer.COLOR_DARK_GRAY)
     end
   end
   _with_0.in_icon_zone = function(self, px, py)
@@ -514,7 +571,15 @@ do
       return self:onClose()
     end
     if self:in_footer_zone(px, py) then
-      return self:toggle_footer()
+      if not (self.footer_visible) then
+        return self:toggle_footer()
+      end
+      local rect = self:bar_dimen()
+      local ratio = 0
+      if rect and rect.w > 0 then
+        ratio = (px - rect.x) / rect.w
+      end
+      return self:go_to_ratio(max(0, min(1, ratio)))
     end
     if px < self.w / 2 then
       return self:turn(-1)
@@ -534,7 +599,15 @@ do
     end
     return true
   end
-  _with_0.onHold = function(self)
+  _with_0.onHold = function(self, _, g)
+    if g and g.pos then
+      local pos = g.pos
+      local px = pos.x or pos[1]
+      local py = pos.y or pos[2]
+      if self.footer_visible and self:in_footer_zone(px, py) then
+        return self:toggle_footer()
+      end
+    end
     self:show_size_dialog()
     return true
   end

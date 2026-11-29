@@ -67,6 +67,7 @@ Viewer = with InputContainer\extend
     @measure_first = nil
     @measure_last = nil
     @measure_total = nil
+    @measures_cache = {}
     @parts = {}
     Score_engine.set_sizes Settings.note_factor!, Settings.text_factor!
     Score_engine.set_part_sizes @part_sizes
@@ -115,6 +116,7 @@ Viewer = with InputContainer\extend
     @measure_first = nil
     @measure_last = nil
     @measure_total = nil
+    @measures_cache = {}
     bb, page_h = Score_engine.page @page, @w, @h
     if bb
       @buffer\free! if @buffer
@@ -126,14 +128,39 @@ Viewer = with InputContainer\extend
       @needs_restore = true
       @show_restore_error page_h
 
+  -- One query per page (rendered page, or page probed by the bar search).
+  -- Answers are cached for the life of the rendered page, so a binary search
+  -- never asks twice for the same page.
+  .measure_at = (n) =>
+    cached = @measures_cache[n]
+    return cached[1], cached[2], cached[3] if cached
+    first, last, total = Score_engine.measures n
+    @measures_cache[n] = { first, last, total } if first
+    first, last, total
+
   -- One query per rendered page. An old engine answering `err`, or a transport
   -- failure, leaves the cache empty: the footer falls back to page numbers.
   .read_measures = =>
-    first, last, total = Score_engine.measures @page
+    first, last, total = @measure_at @page
     if first
       @measure_first = first
       @measure_last = last
       @measure_total = total
+    true
+
+  -- A short tap on the bar navigates: ratio is clamped to [0,1], the engine's
+  -- page_for_ratio does the binary search (with page arithmetic as a fallback)
+  -- and a target on the current page is left alone.
+  .go_to_ratio = (ratio) =>
+    return false if @pages <= 0 or @suspended or @error or @needs_restore
+    viewer = @
+    measure_fn = (n) -> viewer\measure_at n
+    page = Score_engine.page_for_ratio ratio, @pages, measure_fn
+    page = max 0, min(@pages - 1, page)
+    return false if page == @page
+    @page = page
+    @render_current!
+    UIManager\setDirty @, @refresh_mode
     true
 
   -- Height reserved at the bottom of the screen for the location, the
@@ -273,13 +300,32 @@ Viewer = with InputContainer\extend
       w: size
       h: size
 
+  .indicator_text = =>
+    if @measure_first and @measure_total
+      "#{@measure_first} / #{@measure_total}"
+    else
+      "#{@page + 1} / #{@pages}"
+
+  -- Geometry of the slim bar between the location text and the settings icon.
+  -- Shared by paintTo and by the tap hit test, so a tap at x on the bar always
+  -- maps to the same ratio the user sees painted.
+  .bar_dimen = (x=0, y=0) =>
+    face = Font\getFace "smallinfofont"
+    width = math.floor (RenderText\sizeUtf8Text 0, @w, face,
+      @indicator_text!, true).x
+    icon = @icon_dimen!
+    left = math.floor x + width + 2 * ICON_MARGIN + 5
+    right = math.floor x + icon.x - ICON_MARGIN
+    bar_w = right - left
+    return nil if bar_w < 8
+    bar_h = max 2, Screen\scaleBySize(BAR_HEIGHT)
+    Geom\new x: left,
+      y: math.floor(y + icon.y + icon.h / 2 - bar_h / 2),
+      w: bar_w, h: bar_h
+
   .draw_indicator = (target, x, y) =>
     face = Font\getFace "smallinfofont"
-    text = nil
-    if @measure_first and @measure_total
-      text = "#{@measure_first} / #{@measure_total}"
-    else
-      text = "#{@page + 1} / #{@pages}"
+    text = @indicator_text!
     width = math.floor (RenderText\sizeUtf8Text 0, @w, face, text, true).x
     left = x + ICON_MARGIN
     top = y + @h - face.size - ICON_MARGIN
@@ -289,30 +335,23 @@ Viewer = with InputContainer\extend
     icon = @get_settings_icon!
     dimen = @icon_dimen!
     icon\paintTo target, x + dimen.x, y + dimen.y
-    @draw_progress target, x, y, (left - 5 + width + 10), (x + dimen.x)
-
-  -- Slim KOReader-style bar (black outline, grey fill) in the space between
-  -- the location text and the settings icon, centred vertically on the icon.
-  .draw_progress = (target, x, y, start_edge, end_edge) =>
-    left = math.floor start_edge + ICON_MARGIN
-    right = math.floor end_edge - ICON_MARGIN
-    bar_w = right - left
-    return if bar_w < 8
-    bar_h = max 2, Screen\scaleBySize(BAR_HEIGHT)
-    icon = @icon_dimen!
-    top = math.floor y + icon.y + icon.h / 2 - bar_h / 2
+    rect = @bar_dimen x, y
+    return unless rect
     fraction = 0
     if @measure_last and @measure_total
       fraction = @measure_last / @measure_total
     elseif @pages > 0
       fraction = (@page + 1) / @pages
-    fraction = max 0, min 1, fraction
-    target\paintRect left, top, bar_w, bar_h, Blitbuffer.COLOR_BLACK
-    target\paintRect left + 1, top + 1, bar_w - 2, bar_h - 2,
+    @draw_progress target, rect, (max 0, min 1, fraction)
+
+  -- Slim KOReader-style bar: black outline, white background, grey fill.
+  .draw_progress = (target, rect, fraction) =>
+    target\paintRect rect.x, rect.y, rect.w, rect.h, Blitbuffer.COLOR_BLACK
+    target\paintRect rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2,
       Blitbuffer.COLOR_WHITE
-    fill_w = math.floor((bar_w - 2) * fraction)
+    fill_w = math.floor((rect.w - 2) * fraction)
     if fill_w > 0
-      target\paintRect left + 1, top + 1, fill_w, bar_h - 2,
+      target\paintRect rect.x + 1, rect.y + 1, fill_w, rect.h - 2,
         Blitbuffer.COLOR_DARK_GRAY
 
   .in_icon_zone = (px, py) =>
@@ -442,9 +481,16 @@ Viewer = with InputContainer\extend
       @show_size_dialog!
       return true
     return @onClose! if py < TOP_STRIP
-    -- A tap on the bottom band toggles the footer, never turns the page. When
-    -- it is hidden the icon is not there, so its old tap zone toggles too.
-    return @toggle_footer! if @in_footer_zone px, py
+    if @in_footer_zone px, py
+      -- Hidden: a short tap brings the whole footer back. Visible: the band
+      -- is a progress bar and a tap there navigates (outside the bar clamps
+      -- to the nearest end). The settings icon keeps its own tap zone.
+      return @toggle_footer! unless @footer_visible
+      rect = @bar_dimen!
+      ratio = 0
+      if rect and rect.w > 0
+        ratio = (px - rect.x) / rect.w
+      return @go_to_ratio(max 0, min 1, ratio)
     return @turn(-1) if px < @w / 2
     @turn 1
 
@@ -456,7 +502,14 @@ Viewer = with InputContainer\extend
       when "south" then @scroll_by -@scroll_step!
     true
 
-  .onHold = =>
+  .onHold = (_, g) =>
+    -- A long press on a visible footer hides it; elsewhere (and on a hidden
+    -- footer) it still opens the settings dialog.
+    if g and g.pos
+      pos = g.pos
+      px = pos.x or pos[1]
+      py = pos.y or pos[2]
+      return @toggle_footer! if @footer_visible and @in_footer_zone px, py
     @show_size_dialog!
     true
 
