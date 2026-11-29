@@ -24,6 +24,7 @@ local ICON_MARGIN = 14
 local ICON_TAP_FACTOR = 1.5
 local SCROLLBAR_WIDTH = 3
 local SCROLLBAR_MIN_THUMB = 30
+local BAR_HEIGHT = 3
 local Viewer
 do
   local _with_0 = InputContainer:extend({
@@ -52,6 +53,10 @@ do
     self.text_scale = Settings.get(Settings.TEXT_KEY)
     self.part_sizes = Settings.get_part_sizes(self.path)
     self.overlap = Settings.get_overlap()
+    self.footer_visible = Settings.get_footer_visible()
+    self.measure_first = nil
+    self.measure_last = nil
+    self.measure_total = nil
     self.parts = { }
     Score_engine.set_sizes(Settings.note_factor(), Settings.text_factor())
     Score_engine.set_part_sizes(self.part_sizes)
@@ -132,6 +137,9 @@ do
     if self.suspended then
       return 
     end
+    self.measure_first = nil
+    self.measure_last = nil
+    self.measure_total = nil
     local bb, page_h = Score_engine.page(self.page, self.w, self.h)
     if bb then
       if self.buffer then
@@ -140,10 +148,20 @@ do
       self.buffer = bb
       self.page_h = page_h
       self.needs_restore = false
+      return self:read_measures()
     else
       self.needs_restore = true
       return self:show_restore_error(page_h)
     end
+  end
+  _with_0.read_measures = function(self)
+    local first, last, total = Score_engine.measures(self.page)
+    if first then
+      self.measure_first = first
+      self.measure_last = last
+      self.measure_total = total
+    end
+    return true
   end
   _with_0.footer_height = function(self)
     local size = max(Screen:scaleBySize(ICON_SIZE), Font:getFace("smallinfofont").size)
@@ -296,8 +314,13 @@ do
     })
   end
   _with_0.draw_indicator = function(self, target, x, y)
-    local text = tostring(self.page + 1) .. " / " .. tostring(self.pages)
     local face = Font:getFace("smallinfofont")
+    local text = nil
+    if self.measure_first and self.measure_total then
+      text = tostring(self.measure_first) .. " / " .. tostring(self.measure_total)
+    else
+      text = tostring(self.page + 1) .. " / " .. tostring(self.pages)
+    end
     local width = math.floor((RenderText:sizeUtf8Text(0, self.w, face, text, true)).x)
     local left = x + ICON_MARGIN
     local top = y + self.h - face.size - ICON_MARGIN
@@ -305,7 +328,32 @@ do
     RenderText:renderUtf8Text(target, left, top + face.size, face, text, true, false, Blitbuffer.COLOR_BLACK)
     local icon = self:get_settings_icon()
     local dimen = self:icon_dimen()
-    return icon:paintTo(target, x + dimen.x, y + dimen.y)
+    icon:paintTo(target, x + dimen.x, y + dimen.y)
+    return self:draw_progress(target, x, y, (left - 5 + width + 10), (x + dimen.x))
+  end
+  _with_0.draw_progress = function(self, target, x, y, start_edge, end_edge)
+    local left = math.floor(start_edge + ICON_MARGIN)
+    local right = math.floor(end_edge - ICON_MARGIN)
+    local bar_w = right - left
+    if bar_w < 8 then
+      return 
+    end
+    local bar_h = max(2, Screen:scaleBySize(BAR_HEIGHT))
+    local icon = self:icon_dimen()
+    local top = math.floor(y + icon.y + icon.h / 2 - bar_h / 2)
+    local fraction = 0
+    if self.measure_last and self.measure_total then
+      fraction = self.measure_last / self.measure_total
+    elseif self.pages > 0 then
+      fraction = (self.page + 1) / self.pages
+    end
+    fraction = max(0, min(1, fraction))
+    target:paintRect(left, top, bar_w, bar_h, Blitbuffer.COLOR_BLACK)
+    target:paintRect(left + 1, top + 1, bar_w - 2, bar_h - 2, Blitbuffer.COLOR_WHITE)
+    local fill_w = math.floor((bar_w - 2) * fraction)
+    if fill_w > 0 then
+      return target:paintRect(left + 1, top + 1, fill_w, bar_h - 2, Blitbuffer.COLOR_DARK_GRAY)
+    end
   end
   _with_0.in_icon_zone = function(self, px, py)
     local dimen = self:icon_dimen()
@@ -313,6 +361,20 @@ do
     local cx = dimen.x + dimen.w / 2
     local cy = dimen.y + dimen.h / 2
     return math.abs(px - cx) <= half and math.abs(py - cy) <= half
+  end
+  _with_0.in_footer_zone = function(self, px, py)
+    return py >= self.h - self:footer_height()
+  end
+  _with_0.toggle_footer = function(self)
+    self.footer_visible = Settings.save_footer_visible((not self.footer_visible))
+    local band = Geom:new({
+      x = 0,
+      y = self.h - self:footer_height(),
+      w = self.w,
+      h = self:footer_height()
+    })
+    UIManager:setDirty(self, "ui", band)
+    return true
   end
   _with_0.draw_error = function(self, target, x, y)
     local text = tostring(self.error):sub(1, 120)
@@ -356,7 +418,7 @@ do
       target:paintRect(x, y + visible_h, self.w, self.h - visible_h, Blitbuffer.COLOR_WHITE)
     end
     self:draw_scrollbar(target, x, y)
-    if self.pages > 0 then
+    if self.pages > 0 and self.footer_visible then
       return self:draw_indicator(target, x, y)
     end
   end
@@ -444,12 +506,15 @@ do
     local pos = g.pos
     local px = pos.x or pos[1]
     local py = pos.y or pos[2]
-    if self.pages > 0 and self:in_icon_zone(px, py) then
+    if self.footer_visible and self.pages > 0 and self:in_icon_zone(px, py) then
       self:show_size_dialog()
       return true
     end
     if py < TOP_STRIP then
       return self:onClose()
+    end
+    if self:in_footer_zone(px, py) then
+      return self:toggle_footer()
     end
     if px < self.w / 2 then
       return self:turn(-1)

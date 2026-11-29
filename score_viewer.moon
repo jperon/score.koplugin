@@ -30,6 +30,7 @@ ICON_MARGIN = 14
 ICON_TAP_FACTOR = 1.5 -- tap zone is 1.5x the icon, centred on it
 SCROLLBAR_WIDTH = 3
 SCROLLBAR_MIN_THUMB = 30
+BAR_HEIGHT = 3          -- progress bar thickness, in device-independent pixels
 
 Viewer = with InputContainer\extend
   name: "score_viewer"
@@ -62,6 +63,10 @@ Viewer = with InputContainer\extend
     -- keeps them).
     @part_sizes = Settings.get_part_sizes @path
     @overlap = Settings.get_overlap!
+    @footer_visible = Settings.get_footer_visible!
+    @measure_first = nil
+    @measure_last = nil
+    @measure_total = nil
     @parts = {}
     Score_engine.set_sizes Settings.note_factor!, Settings.text_factor!
     Score_engine.set_part_sizes @part_sizes
@@ -105,17 +110,33 @@ Viewer = with InputContainer\extend
   -- only once the new page has been read, so a failure keeps the old page.
   .render_current = =>
     return if @suspended
+    -- The measure cache belongs to one rendered page: drop it on every open,
+    -- reopen and page turn, even when the render fails.
+    @measure_first = nil
+    @measure_last = nil
+    @measure_total = nil
     bb, page_h = Score_engine.page @page, @w, @h
     if bb
       @buffer\free! if @buffer
       @buffer = bb
       @page_h = page_h
       @needs_restore = false
+      @read_measures!
     else
       @needs_restore = true
       @show_restore_error page_h
 
-  -- Height reserved at the bottom of the screen for the page number and the
+  -- One query per rendered page. An old engine answering `err`, or a transport
+  -- failure, leaves the cache empty: the footer falls back to page numbers.
+  .read_measures = =>
+    first, last, total = Score_engine.measures @page
+    if first
+      @measure_first = first
+      @measure_last = last
+      @measure_total = total
+    true
+
+  -- Height reserved at the bottom of the screen for the location, the
   -- settings icon, so the last staff of a tall page never hides under them.
   .footer_height = =>
     size = max Screen\scaleBySize(ICON_SIZE), Font\getFace("smallinfofont").size
@@ -253,8 +274,12 @@ Viewer = with InputContainer\extend
       h: size
 
   .draw_indicator = (target, x, y) =>
-    text = "#{@page + 1} / #{@pages}"
     face = Font\getFace "smallinfofont"
+    text = nil
+    if @measure_first and @measure_total
+      text = "#{@measure_first} / #{@measure_total}"
+    else
+      text = "#{@page + 1} / #{@pages}"
     width = math.floor (RenderText\sizeUtf8Text 0, @w, face, text, true).x
     left = x + ICON_MARGIN
     top = y + @h - face.size - ICON_MARGIN
@@ -264,6 +289,31 @@ Viewer = with InputContainer\extend
     icon = @get_settings_icon!
     dimen = @icon_dimen!
     icon\paintTo target, x + dimen.x, y + dimen.y
+    @draw_progress target, x, y, (left - 5 + width + 10), (x + dimen.x)
+
+  -- Slim KOReader-style bar (black outline, grey fill) in the space between
+  -- the location text and the settings icon, centred vertically on the icon.
+  .draw_progress = (target, x, y, start_edge, end_edge) =>
+    left = math.floor start_edge + ICON_MARGIN
+    right = math.floor end_edge - ICON_MARGIN
+    bar_w = right - left
+    return if bar_w < 8
+    bar_h = max 2, Screen\scaleBySize(BAR_HEIGHT)
+    icon = @icon_dimen!
+    top = math.floor y + icon.y + icon.h / 2 - bar_h / 2
+    fraction = 0
+    if @measure_last and @measure_total
+      fraction = @measure_last / @measure_total
+    elseif @pages > 0
+      fraction = (@page + 1) / @pages
+    fraction = max 0, min 1, fraction
+    target\paintRect left, top, bar_w, bar_h, Blitbuffer.COLOR_BLACK
+    target\paintRect left + 1, top + 1, bar_w - 2, bar_h - 2,
+      Blitbuffer.COLOR_WHITE
+    fill_w = math.floor((bar_w - 2) * fraction)
+    if fill_w > 0
+      target\paintRect left + 1, top + 1, fill_w, bar_h - 2,
+        Blitbuffer.COLOR_DARK_GRAY
 
   .in_icon_zone = (px, py) =>
     dimen = @icon_dimen!
@@ -271,6 +321,16 @@ Viewer = with InputContainer\extend
     cx = dimen.x + dimen.w / 2
     cy = dimen.y + dimen.h / 2
     math.abs(px - cx) <= half and math.abs(py - cy) <= half
+
+  .in_footer_zone = (px, py) =>
+    py >= @h - @footer_height!
+
+  -- The whole bottom band toggles the bar, the location and the icon together.
+  .toggle_footer = =>
+    @footer_visible = Settings.save_footer_visible((not @footer_visible))
+    band = Geom\new x: 0, y: @h - @footer_height!, w: @w, h: @footer_height!
+    UIManager\setDirty @, "ui", band
+    true
 
   .draw_error = (target, x, y) =>
     text = tostring(@error)\sub(1, 120)
@@ -306,7 +366,7 @@ Viewer = with InputContainer\extend
     if visible_h < @h
       target\paintRect x, y + visible_h, @w, @h - visible_h, Blitbuffer.COLOR_WHITE
     @draw_scrollbar target, x, y
-    @draw_indicator target, x, y if @pages > 0
+    @draw_indicator target, x, y if @pages > 0 and @footer_visible
 
   .onShow = =>
     UIManager\setDirty @, "full"
@@ -378,10 +438,13 @@ Viewer = with InputContainer\extend
     pos = g.pos
     px = pos.x or pos[1]
     py = pos.y or pos[2]
-    if @pages > 0 and @in_icon_zone px, py
+    if @footer_visible and @pages > 0 and @in_icon_zone px, py
       @show_size_dialog!
       return true
     return @onClose! if py < TOP_STRIP
+    -- A tap on the bottom band toggles the footer, never turns the page. When
+    -- it is hidden the icon is not there, so its old tap zone toggles too.
+    return @toggle_footer! if @in_footer_zone px, py
     return @turn(-1) if px < @w / 2
     @turn 1
 
