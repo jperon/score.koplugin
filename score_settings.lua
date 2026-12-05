@@ -31,6 +31,7 @@ local MIN_NOTE = 10
 local MAX_NOTE = 400
 local MIN_TEXT = 10
 local MAX_TEXT = 300
+local STEP = 10
 local PART_MIN = 10
 local PART_MAX = 300
 local PART_STEP = 10

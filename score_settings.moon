@@ -43,6 +43,7 @@ MIN_NOTE = 10
 MAX_NOTE = 400
 MIN_TEXT = 10
 MAX_TEXT = 300
+STEP = 10
 PART_MIN = 10
 PART_MAX = 300
 PART_STEP = 10
@@ -66,7 +67,9 @@ ROTATION_MODES = {
 }
 
 -- Engine accepts `set scale` down to 0.07 and `set text` down to 0.1:
--- 10 % -> 0.07 (notes) or 0.1 (text), 400 % -> 2.8.
+-- 10 % -> 0.07 (notes) or 0.1 (text), 400 % -> 2.8. `set text` scales every
+-- text style, including lyrics and stanza labels; the engraver's `lyricSize`
+-- option is not exposed by the serve protocol, so there is no separate slider.
 bounds = (key) ->
   if key == NOTE_KEY
     MIN_NOTE, MAX_NOTE
