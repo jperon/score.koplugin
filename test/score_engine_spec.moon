@@ -100,6 +100,22 @@ pages, err = Engine.open "samples/ode_to_joy.abc", width, height
 assert pages, "open after a rejected set: #{err}"
 print "OK: sizes reset after a rejected set"
 
+-- Highest values our settings can send: 400 % of the note setting is scaled
+-- by BASE_NOTE_SCALE (0.7) to 2.8, and 300 % of the text setting to 3.0.
+-- Both are accepted; one step beyond the engine ceiling is rejected.
+Engine.set_sizes 2.8, 3
+pages, err = Engine.open "samples/ode_to_joy.abc", width, height
+assert pages, "upper size bounds rejected: #{err}"
+print "OK: upper size bounds 2.8 / 3.0 accepted"
+Engine.set_sizes 3.01, 1
+pages, err = Engine.open "samples/ode_to_joy.abc", width, height
+assert pages == nil, "scale above the engine ceiling accepted"
+assert err and err\match("out of range"), "unexpected set error: #{err}"
+print "OK: scale above the engine ceiling rejected: #{err}"
+Engine.set_sizes 1, 1
+pages, err = Engine.open "samples/ode_to_joy.abc", width, height
+assert pages, "open after the bound checks: #{err}"
+
 -- Kill OUR OWN child from outside and check the error is clean and reaped.
 child = Engine.pid!
 assert child and child > 0, "no engine child to kill"

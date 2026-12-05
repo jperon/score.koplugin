@@ -4,7 +4,10 @@
 -- exits. KOReader only keeps two pipe descriptors and one BB8 page buffer,
 -- sized to the engraved page (which may be taller than the screen).
 -- Protocol: `version`, `set <key> <value>`, `open <w> <h> <path>`, `parts`,
--- `page <n>`, `close`, `quit`.
+-- `page <n>`, `measures <n>`, `close`, `quit`. The `set` keys are `scale`
+-- (0.07..3), `text` (0.1..3), `part <index> <percent>` (10..300, 100 clears the
+-- override), `parts reset` and `overlap` (0..8); all of them affect the next
+-- `open` only.
 -- Replies are `ok …` / `err <message>`; a page reply (`ok <bytes> <H>`) is
 -- followed by exactly w*H raw grey bytes (0 = black), row by row, without
 -- padding. H is the full engraved page height, at least the screen height;
@@ -329,7 +332,11 @@ M = {
   pid: -> pid
   is_down: -> down
 
-  -- Multipliers used by the next open, in [0.5, 3.0] (the engine enforces it).
+  -- Multipliers used by the next open. The engine accepts 0.07..3 for `scale`
+  -- and 0.1..3 for `text`. Our note setting goes to 400 % but is multiplied by
+  -- BASE_NOTE_SCALE (0.7) before reaching the engine, so 400 % sends 2.8; the
+  -- text setting goes to 300 % and sends 3.0. Every value we send is within
+  -- the engine's bounds.
   set_sizes: (scale, text) ->
     note_scale = scale
     text_scale = text

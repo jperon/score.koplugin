@@ -15,10 +15,10 @@ Formats lus : `.mscz`, `.mscx`, `.musicxml`, `.xml`, `.mxl`, `.mei`, `.abc`,
 
 Le plugin parle au serveur par deux tubes (stdin/stdout ; stderr reste dans le
 journal KOReader). Protocole en lignes UTF-8 : `version`, `set <clé> <valeur>`,
-`open <w> <h> <chemin>`, `parts`, `page <n>`, `close`, `quit`. Une réponse
-`page` (`ok <octets> <H>`) est suivie de exactement `w × H` octets bruts, lus
-directement dans `bb.data` (aucune chaîne Lua de plusieurs Mo) ; `H` est la
-hauteur gravée de la page, au moins celle de l'écran. L'ancienne réponse
+`open <w> <h> <chemin>`, `parts`, `page <n>`, `measures <n>`, `close`, `quit`.
+Une réponse `page` (`ok <octets> <H>`) est suivie de exactement `w × H` octets
+bruts, lus directement dans `bb.data` (aucune chaîne Lua de plusieurs Mo) ; `H`
+est la hauteur gravée de la page, au moins celle de l'écran. L'ancienne réponse
 `ok <octets>` reste acceptée et vaut `H = h`. `SIGPIPE` est ignoré, les
 lectures ont un délai maximal (30 s pour `open`, 10 s pour `page`) et le fils
 est toujours récolé avec `waitpid`. Si un processus meurt (veille, tube cassé,
@@ -26,7 +26,15 @@ timeout), `reopen` relance le serveur et rouvre le même fichier aux mêmes
 dimensions ; une requête `page` réessaie une fois automatiquement avant
 d'afficher une erreur.
 
-`set scale <f>` règle la taille des notes, `set text <f>` celle des textes,
+Le moteur fourni est construit depuis la branche `dev` de scoretk au commit
+`0730dfe1` (5 décembre 2026) ; la commande `version` répond `0.1.0`, version du
+crate `scoretk-engrave-serve`. Depuis la dernière synchronisation du plugin
+(29 novembre), le protocole n'a pas changé : seules les commandes déjà
+implémentées (`set overlap`, `measures`) et la gravure (paroles, dynamiques,
+tempi, marques de reprise) ont évolué côté scoretk.
+
+`set scale <f>` règle la taille des notes (0,07 à 3), `set text <f>` celle de
+tous les styles de texte (0,1 à 3, paroles comprises),
 `set part <index> <pourcent>` celle d'une partie (10 à 300 % ; 100 retire la
 surcharge) et `set parts reset` les efface toutes. Comme `set scale`, ces
 valeurs ne changent pas le document déjà ouvert : elles s'appliquent à tout
@@ -37,7 +45,11 @@ valeurs ne changent pas le document déjà ouvert : elles s'appliquent à tout
 ordinaux de mesures 1-based et nombre total de mesures. Un moteur ancien qui
 répond `err` est sans conséquence : le visualiseur retombe sur « page / pages »
 et sur une barre de progression en pages.
-`set overlap <n>` (0 à 8, défaut 0) répète en haut de chaque page les n derniers systèmes de la précédente (une page à un seul système ne répète rien) ; comme `set scale`, la valeur vaut pour les `open` suivants et survit à une veille ou à la mort du moteur. Un ancien moteur qui répond `err` à cette commande est ignoré et journalisé sans empêcher l'ouverture.
+`set overlap <n>` (0 à 8 côté serveur, 0 à 4 dans le dialogue du plugin, défaut 0) répète en haut de chaque page les n derniers systèmes de la précédente (une page à un seul système ne répète rien) ; comme `set scale`, la valeur vaut pour les `open` suivants et survit à une veille ou à la mort du moteur. Un ancien moteur qui répond `err` à cette commande est ignoré et journalisé sans empêcher l'ouverture.
+
+L'option `lyricSize` du graveur (exposée par l'API wasm de scoretk) ne l'est pas
+par le protocole du serveur : il n'y a donc pas de réglage séparé pour les
+paroles, elles suivent `set text`.
 
 ## Utilisation
 
