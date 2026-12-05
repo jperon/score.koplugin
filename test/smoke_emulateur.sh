@@ -610,6 +610,21 @@ function Test:init()
           local found = 0
           local fm = FileManager.instance
           local menu = fm and fm.history and fm.history.booklist_menu
+          -- L'historique peut être partagé avec d'autres sessions : le livre de
+          -- test n'est pas forcément sur la première page affichée. Amener sa
+          -- page avant de chercher son widget (les pages CoverBrowser comprises).
+          if menu and menu.item_table and menu.getPageNumber then
+            for i, item in ipairs(menu.item_table) do
+              if item.file == book_path then
+                local page = menu:getPageNumber(i)
+                if page and menu.page ~= page then
+                  menu.page = page
+                  menu:updateItems()
+                end
+                break
+              end
+            end
+          end
           local function find_entry(widget)
             if widget.entry and widget.entry.file == book_path then
               return widget
