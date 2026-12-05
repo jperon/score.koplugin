@@ -48,13 +48,22 @@ esac
 
 echo "== deploying to ${DEST}"
 mkdir -p "${DEST}/bin"
-cp -f "${PLUGIN_DIR}"/*.lua "${DEST}/"
+# The loader needs the .moon sources, their fingerprint sidecars and the
+# embedded compiler as a fallback when a committed .lua is stale or missing.
+cp -f "${PLUGIN_DIR}"/*.lua "${PLUGIN_DIR}"/*.moon \
+      "${PLUGIN_DIR}"/*.lua.sha256 "${DEST}/"
+rm -rf "${DEST}/moonscript"
+cp -R "${PLUGIN_DIR}/moonscript" "${DEST}/"
 cp -f "${SRC_SERVER}" "${DEST}/bin/scoretk-engrave-serve"
 chmod 755 "${DEST}/bin/scoretk-engrave-serve"
 
 # Re-check the produced tree: a truncated copy must not reach the device.
-for file in main.lua score_engine.lua score_viewer.lua _meta.lua \
-            bin/scoretk-engrave-serve; do
+for file in main.lua score_main.lua score_main.moon score_main.lua.sha256 \
+            score_engine.lua score_engine.lua.sha256 \
+            score_settings.lua score_settings.lua.sha256 \
+            score_viewer.lua score_viewer.lua.sha256 \
+            moonscript.lua moonscript/init.lua moonscript/parse/slow.lua \
+            _meta.lua bin/scoretk-engrave-serve; do
     if [ ! -s "${DEST}/${file}" ]; then
         echo "ERROR: deployment is incomplete: ${DEST}/${file} missing or empty" >&2
         exit 1

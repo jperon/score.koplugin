@@ -141,13 +141,43 @@ nice -n 19 ionice -c3 scripts/build-engrave-serve-kobo.sh
 # -> target/armv7-unknown-linux-musleabihf/kobo/scoretk-engrave-serve
 ```
 
-Sources MoonScript (`.moon`) et Lua compilé (`.lua`) sont fournis côte à côte ;
-KOReader charge les `.lua`. Tests :
+Sources MoonScript (`.moon`) et Lua compilé (`.lua`) sont fournis côte à côte.
+Chaque module d'exécution a son `.lua.sha256` : le sha256 de son `.moon`, en 64
+caractères hexadécimaux sans saut de ligne. `main.lua`, écrit à la main, installe
+un chercheur générique en tête de `package.loaders` : pour un nom `a.b`, il teste
+`a/b.moon` puis `a/b/init.moon`. Quand le sidecar confirme le `.lua`, il charge
+ce dernier ; sinon il compile le `.moon` avec la bibliothèque MoonScript
+embarquée (`moonscript.lua` et `moonscript/`, chargée seulement dans ce cas) et
+réécrit au mieux le `.lua` et le sidecar. Un `.lua` périmé ou absent ne fait donc
+jamais échouer le lancement ; les modules sans `.moon` (dont `_meta.lua`) sont
+laissés aux chercheurs suivants. `moonc` n'est nécessaire qu'au développement,
+et `lpeg` est fourni par KOReader.
+
+Après avoir modifié un `.moon`, compiler puis rafraîchir les empreintes :
+
+```
+moonc score_truc.moon            # ou : moonc -p score_truc.moon > score_truc.lua
+tools/refresh-lua.sh             # recompile TOUS les modules d'exécution + sidecars
+```
+
+`tools/refresh-lua.sh` traite tous les `.moon` à la racine du plugin, jamais
+`test/` ni `tools/` ; les `.lua` et `.lua.sha256` réécrits doivent être commités
+avec le `.moon`.
+
+Tests :
 
 ```
 SCORETK_ENGRAVE_SERVE=/chemin/scoretk-engrave-serve luajit test/score_engine_spec.lua
-test/smoke_emulateur.sh          # émulateur KOReader sous Xvfb uniquement
+luajit test/cache_spec.lua      # sidecars et .lua à jour (moonc requis)
+test/loader_fallback.sh         # repli dans /tmp, luajit de l'émulateur
+test/smoke_emulateur.sh         # émulateur KOReader sous Xvfb uniquement
 ```
+
+`test/cache_spec.lua` échoue si un sidecar manque ou ne correspond pas, ou si un
+`.lua` diffère de `moonc -p`. `test/loader_fallback.sh` modifie un `.moon` dans
+une copie jetable sous `/tmp`, vérifie que le module chargé contient la
+modification, que le sidecar est réécrit et que MoonScript vient du plugin, pas
+d'une installation système.
 
 Le test de fumée vérifie aussi que la partition ouverte entre dans
 l'historique de l'émulateur (`history.lua`), puis la rouvre depuis la première
