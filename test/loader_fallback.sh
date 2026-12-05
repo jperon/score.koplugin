@@ -23,6 +23,9 @@ if grep -q "$MARK" "$D/score_settings.lua"; then
   echo "ÉCHEC : le .lua_committé contient déjà le marqueur" >&2
   exit 2
 fi
+# Un second module est privé de .lua ET de sidecar : le chargement doit
+# encore réussir en compilant depuis le .moon.
+rm "$D/score_viewer.lua" "$D/score_viewer.lua.sha256"
 
 cat > "$D/run.lua" <<'LUA'
 local EMU = assert(os.getenv("EMU"))
@@ -51,6 +54,8 @@ for _, name in ipairs({
   "ui/widget/container/movablecontainer", "ui/widget/numberpickerwidget",
   "ui/size", "ui/widget/spinwidget", "ui/widget/textwidget", "ui/widget/titlebar",
   "ui/widget/verticalgroup", "apps/reader/readerui",
+  "ui/widget/iconwidget", "ui/widget/container/inputcontainer",
+  "ui/rendertext", "ui/widget/touchmenu",
 }) do
   package.preload[name] = function() return Dummy end
 end
@@ -60,6 +65,7 @@ local settings = require("score_settings")
 assert(settings.__fallback_marker == MARK,
   "module chargé sans la modification du .moon : "
   .. tostring(settings.__fallback_marker))
+assert(require("score_viewer"), "module sans .lua ni sidecar ne charge pas")
 
 -- La bibliothèque utilisée doit être celle du plugin, pas une installation
 -- système : elle est chargée paresseusement depuis D.
@@ -82,4 +88,10 @@ NEW_HASH=$(sha256sum "$D/score_settings.moon" | cut -d ' ' -f 1)
 moonc -p "$D/score_settings.moon" | diff -q - "$D/score_settings.lua" >/dev/null || {
   echo "ÉCHEC : le .lua réécrit diffère de moonc -p" >&2; exit 1; }
 echo "OK : sidecar réécrit ($OLD_HASH -> $NEW_HASH), .lua identique à moonc -p"
+VIEW_HASH=$(sha256sum "$D/score_viewer.moon" | cut -d ' ' -f 1)
+[ "$(cat "$D/score_viewer.lua.sha256")" = "$VIEW_HASH" ] || {
+  echo "ÉCHEC : module sans .lua : sidecar non recréé" >&2; exit 1; }
+moonc -p "$D/score_viewer.moon" | diff -q - "$D/score_viewer.lua" >/dev/null || {
+  echo "ÉCHEC : module sans .lua : .lua recréé diffère de moonc -p" >&2; exit 1; }
+echo "OK : module sans .lua ni sidecar recompilé et réécrit"
 echo "OK : copie jetable supprimée ($D)"
