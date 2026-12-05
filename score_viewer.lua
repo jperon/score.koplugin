@@ -1,4 +1,5 @@
 local Blitbuffer = require("ffi/blitbuffer")
+local CenterContainer = require("ui/widget/container/centercontainer")
 local Device = require("device")
 local Font = require("ui/font")
 local Geom = require("ui/geometry")
@@ -7,6 +8,7 @@ local IconWidget = require("ui/widget/iconwidget")
 local InfoMessage = require("ui/widget/infomessage")
 local InputContainer = require("ui/widget/container/inputcontainer")
 local RenderText = require("ui/rendertext")
+local TouchMenu = require("ui/widget/touchmenu")
 local UIManager = require("ui/uimanager")
 local Score_engine = require("score_engine")
 local Settings = require("score_settings")
@@ -49,6 +51,9 @@ do
     self.needs_restore = false
     self.restore_task = nil
     self.buffer = nil
+    self.top_menu = nil
+    self.top_menu_container = nil
+    self.last_top_tab = 1
     self.note_scale = Settings.get(Settings.NOTE_KEY)
     self.text_scale = Settings.get(Settings.TEXT_KEY)
     self.part_sizes = Settings.get_part_sizes(self.path)
@@ -317,6 +322,82 @@ do
     end), part_ctx, rotate_ctx, overlap_ctx)
     return true
   end
+  _with_0.show_top_menu = function(self)
+    if self.top_menu then
+      return true
+    end
+    local viewer = self
+    local tab_item_table = {
+      {
+        icon = "appbar.settings",
+        text = _("Score"),
+        {
+          text = _("Note and text size…"),
+          callback = function()
+            return viewer:show_size_dialog()
+          end
+        },
+        {
+          text = _("Show/hide position bar"),
+          callback = function()
+            return viewer:toggle_footer()
+          end
+        }
+      },
+      {
+        icon = "appbar.filebrowser",
+        text = _("File manager"),
+        remember = false,
+        callback = function()
+          return viewer:on_file_browser()
+        end
+      }
+    }
+    local container = CenterContainer:new({
+      covers_header = true,
+      ignore = "height",
+      dimen = Screen:getSize(),
+      modal = true
+    })
+    local menu = TouchMenu:new({
+      width = Screen:getWidth(),
+      last_index = self.last_top_tab,
+      tab_item_table = tab_item_table,
+      show_parent = container
+    })
+    menu.close_callback = function()
+      return viewer:close_top_menu()
+    end
+    container[1] = menu
+    self.top_menu = menu
+    self.top_menu_container = container
+    UIManager:show(container)
+    return true
+  end
+  _with_0.close_top_menu = function(self)
+    if not (self.top_menu) then
+      return false
+    end
+    local menu = self.top_menu
+    local container = self.top_menu_container
+    if menu.last_index then
+      self.last_top_tab = menu.last_index
+    end
+    self.top_menu = nil
+    self.top_menu_container = nil
+    if container then
+      UIManager:close(container)
+    end
+    UIManager:setDirty(self, "full")
+    return true
+  end
+  _with_0.on_file_browser = function(self)
+    self:close_top_menu()
+    self:onClose()
+    local ReaderUI = require("apps/reader/readerui")
+    ReaderUI:showFileManager(self.path)
+    return true
+  end
   _with_0.turn = function(self, delta)
     if self.suspended or self.error or self.needs_restore or self.pages <= 0 then
       return false
@@ -536,6 +617,9 @@ do
       UIManager:unschedule(self.restore_task)
       self.restore_task = nil
     end
+    if self.top_menu then
+      self:close_top_menu()
+    end
     if self.size_dialog then
       UIManager:close(self.size_dialog)
       self.size_dialog = nil
@@ -567,7 +651,8 @@ do
       return true
     end
     if py < TOP_STRIP then
-      return self:onClose()
+      self:show_top_menu()
+      return true
     end
     if self:in_footer_zone(px, py) then
       if not (self.footer_visible) then

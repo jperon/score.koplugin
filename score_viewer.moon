@@ -6,6 +6,7 @@
 -- kept across page turns and suspend/resume.
 
 Blitbuffer = require "ffi/blitbuffer"
+CenterContainer = require "ui/widget/container/centercontainer"
 Device = require "device"
 Font = require "ui/font"
 Geom = require "ui/geometry"
@@ -14,6 +15,7 @@ IconWidget = require "ui/widget/iconwidget"
 InfoMessage = require "ui/widget/infomessage"
 InputContainer = require "ui/widget/container/inputcontainer"
 RenderText = require "ui/rendertext"
+TouchMenu = require "ui/widget/touchmenu"
 UIManager = require "ui/uimanager"
 Score_engine = require "score_engine"
 Settings = require "score_settings"
@@ -23,7 +25,7 @@ Screen = Device.screen
 
 import max, min from math
 
-TOP_STRIP = 60       -- tap there to close
+TOP_STRIP = 60       -- tap there to open the KOReader-style top menu
 ICON_SIZE = 32       -- settings icon, in device-independent pixels
 ICON_NAME = "appbar.settings"
 ICON_MARGIN = 14
@@ -55,6 +57,9 @@ Viewer = with InputContainer\extend
     @needs_restore = false
     @restore_task = nil
     @buffer = nil
+    @top_menu = nil
+    @top_menu_container = nil
+    @last_top_tab = 1
 
     @note_scale = Settings.get Settings.NOTE_KEY
     @text_scale = Settings.get Settings.TEXT_KEY
@@ -274,6 +279,63 @@ Viewer = with InputContainer\extend
       part_ctx, rotate_ctx, overlap_ctx
     true
 
+  -- Same top menu as the other KOReader readers: a TouchMenu with icon tabs,
+  -- made of KOReader's own widgets. The file-browser tab closes the viewer and
+  -- returns to the file manager at the score's directory, like ReaderMenu's.
+  .show_top_menu = =>
+    return true if @top_menu
+    viewer = @
+    tab_item_table = {
+      {
+        icon: "appbar.settings"
+        text: _("Score")
+        {text: _("Note and text size…"), callback: -> viewer\show_size_dialog!}
+        {text: _("Show/hide position bar"), callback: -> viewer\toggle_footer!}
+      }
+      {
+        icon: "appbar.filebrowser"
+        text: _("File manager")
+        remember: false
+        callback: -> viewer\on_file_browser!
+      }
+    }
+    -- The viewer is modal: the menu container must be modal as well, so it
+    -- stacks above it and gets the taps and the Back key before the viewer.
+    container = CenterContainer\new
+      covers_header: true
+      ignore: "height"
+      dimen: Screen\getSize!
+      modal: true
+    menu = TouchMenu\new
+      width: Screen\getWidth!
+      last_index: @last_top_tab
+      tab_item_table: tab_item_table
+      show_parent: container
+    menu.close_callback = -> viewer\close_top_menu!
+    container[1] = menu
+    @top_menu = menu
+    @top_menu_container = container
+    UIManager\show container
+    true
+
+  .close_top_menu = =>
+    return false unless @top_menu
+    menu = @top_menu
+    container = @top_menu_container
+    @last_top_tab = menu.last_index if menu.last_index
+    @top_menu = nil
+    @top_menu_container = nil
+    UIManager\close container if container
+    UIManager\setDirty @, "full"
+    true
+
+  .on_file_browser = =>
+    @close_top_menu!
+    @onClose!
+    ReaderUI = require "apps/reader/readerui"
+    ReaderUI\showFileManager @path
+    true
+
   .turn = (delta) =>
     return false if @suspended or @error or @needs_restore or @pages <= 0
     wanted = @page + delta
@@ -459,6 +521,7 @@ Viewer = with InputContainer\extend
     if @restore_task
       UIManager\unschedule @restore_task
       @restore_task = nil
+    @close_top_menu! if @top_menu
     if @size_dialog
       UIManager\close @size_dialog
       @size_dialog = nil
@@ -483,7 +546,9 @@ Viewer = with InputContainer\extend
     if @footer_visible and @pages > 0 and @in_icon_zone px, py
       @show_size_dialog!
       return true
-    return @onClose! if py < TOP_STRIP
+    if py < TOP_STRIP
+      @show_top_menu!
+      return true
     if @in_footer_zone px, py
       -- Hidden: a short tap brings the whole footer back. Visible: the band
       -- is a progress bar and a tap there navigates (outside the bar clamps

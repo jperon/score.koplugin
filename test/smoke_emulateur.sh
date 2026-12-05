@@ -23,6 +23,10 @@
 #                        vérifie que la partition se rouvre dans le lecteur
 #           "footer"     clic à 75 % de la barre (page changée), appui long dans
 #                        la bande (masqué, aucun dialogue), puis clic (visible)
+#           "menu"       clic dans la bande du haut : menu ouvert, vue là ;
+#                        appui hors du menu (fermeture, page inchangée), Back
+#                        (fermeture du menu), puis icône navigateur (vue fermée)
+#           "back"       touche Back sans menu : la vue se ferme
 #
 # La partition de test est ouverte SANS passer par le menu du plugin : reader.lua
 # est lancé sur samples/ (gestionnaire de fichiers), et un plugin de test demande
@@ -33,8 +37,9 @@
 # ReaderUI:showReader ignore les fournisseurs auxiliaires et afficherait
 # « File is not supported ». Quand le script commence ses étapes, la partition
 # est donc DÉJÀ affichée : toute étape « click » est un geste sur la partition
-# (droite = page suivante, gauche = page précédente, haut = fermeture), sauf
-# l'étape « history », qui ferme le lecteur puis passe par l'historique.
+# (droite = page suivante, gauche = page précédente, haut = ouverture du menu
+# du haut, dont l'icône navigateur ferme la vue), sauf l'étape « history », qui
+# ferme le lecteur puis passe par l'historique.
 #
 # Le script vérifie aussi que la partition entre dans l'historique KOReader
 # ($EMU/history.lua) à l'ouverture, et que l'entrée de l'historique la rouvre
@@ -139,10 +144,14 @@ local ctrl = os.getenv("SCORETK_SMOKE_CTRL")
 local open_path = os.getenv("SCORETK_SMOKE_OPEN")
 local Screen = Device.screen
 
+local last_viewer
 local function find_viewer()
   for _, entry in ipairs(UIManager._window_stack) do
     local widget = entry.widget
-    if widget and widget.name == "score_viewer" then return widget end
+    if widget and widget.name == "score_viewer" then
+      last_viewer = widget
+      return widget
+    end
   end
 end
 
@@ -208,6 +217,66 @@ local function modal_count()
     if w and w.modal and w.name ~= "score_viewer" then n = n + 1 end
   end
   return n
+end
+
+-- État du menu du haut, points à toucher pour l'ouvrir et pour l'icône
+-- navigateur (repère racine de la fenêtre Xvfb), calculés à partir des widgets
+-- KOReader réellement à l'écran.
+local function write_top_menu_state(viewer, path)
+  local viewer_in_stack = 0
+  for _, entry in ipairs(UIManager._window_stack) do
+    if entry.widget == viewer then viewer_in_stack = 1 end
+  end
+  local menu = viewer.top_menu
+  local container = viewer.top_menu_container
+  local menu_in_stack = 0
+  if container then
+    for _, entry in ipairs(UIManager._window_stack) do
+      if entry.widget == container then menu_in_stack = 1 end
+    end
+  end
+  local icons = {}
+  for i, tab in ipairs(menu and menu.tab_item_table or {}) do
+    table.insert(icons, tab.icon or "?")
+  end
+  local top_x, top_y = tap_point_where(function(gx, gy)
+    return gy < 35 and gx > 100 and gx < 700
+  end)
+  local file_x, file_y, out_x, out_y
+  if menu then
+    -- Point sur la partition, hors du panneau du menu, pour vérifier qu'un
+    -- tel appui ferme le menu sans tourner la page.
+    local d = menu.dimen
+    out_x, out_y = tap_point_where(function(gx, gy)
+      return gx > 50 and gx < viewer.w - 50 and gy > 100 and gy < viewer.h - 100
+        and not (d and gx >= d.x and gx <= d.x + d.w and gy >= d.y and gy <= d.y + d.h)
+    end)
+  end
+  if menu then
+    for i, tab in ipairs(menu.tab_item_table) do
+      if tab.icon == "appbar.filebrowser" then
+        local button = menu.bar and menu.bar.icon_widgets and menu.bar.icon_widgets[i]
+        local d = button and button.dimen
+        if d then
+          local cx, cy = d.x + d.w / 2, d.y + d.h / 2
+          file_x, file_y = tap_point_where(function(gx, gy)
+            return math.abs(gx - cx) <= 6 and math.abs(gy - cy) <= 6
+          end)
+        end
+        break
+      end
+    end
+  end
+  local f = io.open(path, "w")
+  if f then
+    f:write(string.format("%d %d %d %s %s %s %s %s %s %d %s\n",
+      menu_in_stack, viewer_in_stack, #icons,
+      tostring(top_x or -1), tostring(top_y or -1),
+      tostring(file_x or -1), tostring(file_y or -1),
+      tostring(out_x or -1), tostring(out_y or -1),
+      viewer.page or -1, table.concat(icons, ",")))
+    f:close()
+  end
 end
 
 -- État du pied de page, points à toucher et cible calculée en linéaire (sans
@@ -455,7 +524,7 @@ end
 function Test:init()
   self.opened = false
   self.poll = function()
-    for _, name in ipairs({ "suspend", "resume", "rotate", "overlap", "sizes", "close", "dialog", "footer_reset", "footer_state", "footer_park" }) do
+    for _, name in ipairs({ "suspend", "resume", "rotate", "overlap", "sizes", "close", "dialog", "footer_reset", "footer_state", "footer_park", "topmenu_state" }) do
       local path = ctrl .. "/" .. name
       local f = io.open(path, "r")
       if f then
@@ -473,6 +542,9 @@ function Test:init()
         elseif name == "dialog" then
           local viewer = find_viewer()
           if viewer then viewer:show_size_dialog() end
+        elseif name == "topmenu_state" then
+          local viewer = find_viewer() or last_viewer
+          if viewer then write_top_menu_state(viewer, ctrl .. "/topmenu_state_out") end
         elseif name == "footer_reset" then
           local viewer = find_viewer()
           if viewer then
@@ -671,6 +743,15 @@ footer_read() {
   while [ ! -s "$CTRL/footer_state_out" ] && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done
   cat "$CTRL/footer_state_out" 2>/dev/null
 }
+# État du menu du haut : menu dans la pile, vue dans la pile, onglets, points
+# pour l'ouvrir et pour l'icône navigateur, icônes des onglets.
+topmenu_read() {
+  rm -f "$CTRL/topmenu_state_out"
+  touch "$CTRL/topmenu_state"
+  i=0
+  while [ ! -s "$CTRL/topmenu_state_out" ] && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done
+  cat "$CTRL/topmenu_state_out" 2>/dev/null
+}
 
 # Aucune navigation de menu ici : la partition est déjà ouverte (voir l'en-tête).
 
@@ -863,6 +944,105 @@ run_step() {
       echo "OK : appui court dans la bande masquée -> visible, page $NAVPAGE inchangée"
       import -window root "$OUT/footer_visible.png"
       ;;
+    menu)
+      # (1) vrai clic dans la bande du haut : le menu KOReader s'ouvre et la
+      # vue reste affichée ; (2) appui hors du menu ; (3) touche Back ; (4) vrai
+      # clic sur l'icône navigateur : le menu et la vue se ferment.
+      BEFORE=$(topmenu_read)
+      [ -n "$BEFORE" ] || { echo "ÉCHEC : état du menu illisible" >&2; exit 1; }
+      set -- $BEFORE
+      if [ "$1" != "0" ] || [ "$2" != "1" ] || [ "$4" = "-1" ] || [ "$5" = "-1" ]; then
+        echo "ÉCHEC : état initial avant ouverture du menu ($BEFORE)" >&2
+        exit 1
+      fi
+      TX=$4; TY=$5; PAGE=${10}
+      xdotool mousemove "$TX" "$TY" click 1
+      sleep 2
+      OPEN=$(topmenu_read)
+      set -- $OPEN
+      if [ "$1" != "1" ] || [ "$2" != "1" ] || [ "$3" -lt 2 ] \
+         || [ "$6" = "-1" ] || [ "$7" = "-1" ] || [ "$8" = "-1" ] || [ "$9" = "-1" ]; then
+        echo "ÉCHEC : le menu du haut ne s'est pas ouvert ou la vue a disparu ($OPEN)" >&2
+        exit 1
+      fi
+      echo "OK : appui en haut -> menu ouvert ($3 onglets : ${11}), vue toujours affichée"
+      import -window root "$OUT/topmenu.png"
+
+      xdotool mousemove "$8" "$9" click 1
+      sleep 2
+      OUTSIDE=$(topmenu_read)
+      set -- $OUTSIDE
+      if [ "$1" != "0" ] || [ "$2" != "1" ] || [ "${10}" != "$PAGE" ]; then
+        echo "ÉCHEC : appui hors du menu ($OUTSIDE ; page attendue $PAGE)" >&2
+        exit 1
+      fi
+      echo "OK : appui hors du menu -> menu fermé, vue là, page $PAGE inchangée"
+      import -window root "$OUT/topmenu_outside.png"
+
+      xdotool mousemove "$TX" "$TY" click 1
+      sleep 2
+      REOPEN=$(topmenu_read)
+      set -- $REOPEN
+      if [ "$1" != "1" ] || [ "$2" != "1" ]; then
+        echo "ÉCHEC : menu non rouvert avant Back ($REOPEN)" >&2
+        exit 1
+      fi
+      xdotool key Escape
+      sleep 2
+      BACK=$(topmenu_read)
+      set -- $BACK
+      if [ "$1" != "0" ] || [ "$2" != "1" ]; then
+        echo "ÉCHEC : Back n'a pas fermé le menu seul ($BACK)" >&2
+        exit 1
+      fi
+      echo "OK : Back -> menu fermé, vue toujours affichée"
+
+      xdotool mousemove "$TX" "$TY" click 1
+      sleep 2
+      REOPEN=$(topmenu_read)
+      set -- $REOPEN
+      if [ "$1" != "1" ] || [ "$2" != "1" ] || [ "$6" = "-1" ] || [ "$7" = "-1" ]; then
+        echo "ÉCHEC : menu non rouvert avant l'icône navigateur ($REOPEN)" >&2
+        exit 1
+      fi
+      FX=$6; FY=$7
+      xdotool mousemove "$FX" "$FY" click 1
+      sleep 3
+      CLOSED=$(topmenu_read)
+      set -- $CLOSED
+      if [ "$1" != "0" ] || [ "$2" != "0" ]; then
+        echo "ÉCHEC : l'icône navigateur n'a pas fermé le menu et la vue ($CLOSED)" >&2
+        exit 1
+      fi
+      if engine_running; then
+        echo "ÉCHEC : moteur encore vivant après fermeture par l'icône navigateur" >&2
+        exit 1
+      fi
+      echo "OK : icône navigateur -> menu et vue fermés, moteur arrêté"
+      import -window root "$OUT/topmenu_filemanager.png"
+      ;;
+    back)
+      # Aucun menu ouvert : la touche Back ferme la vue et arrête le moteur.
+      CURRENT=$(topmenu_read)
+      set -- $CURRENT
+      if [ "$1" != "0" ] || [ "$2" != "1" ]; then
+        echo "ÉCHEC : vue absente avant Back ($CURRENT)" >&2
+        exit 1
+      fi
+      xdotool key Escape
+      sleep 3
+      CLOSED=$(topmenu_read)
+      set -- $CLOSED
+      if [ "$2" != "0" ]; then
+        echo "ÉCHEC : Back n'a pas fermé la vue ($CLOSED)" >&2
+        exit 1
+      fi
+      if engine_running; then
+        echo "ÉCHEC : moteur encore vivant après Back" >&2
+        exit 1
+      fi
+      echo "OK : Back -> vue fermée, moteur arrêté"
+      ;;
     close)
       # Fermeture via onClose (indépendante de l'orientation courante) : on
       # vérifie aussi que le mode de KOReader d'avant ouverture est restauré.
@@ -921,7 +1101,7 @@ if [ "$#" -eq 0 ]; then
        "overlap" "shot apres_overlap" "footer" \
        "sizes" "shot apres_sizes" \
        "suspend" "resume" "shot apres_reveil" "click 150 600" \
-       "shot page_precedente" "close" "history"
+       "shot page_precedente" "close" "history" "back" "history" "menu"
 fi
 for etape in "$@"; do run_step "$etape"; done
 

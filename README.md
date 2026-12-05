@@ -60,8 +60,16 @@ les extensions qu'un moteur de KOReader revendique déjà (`.xml`) ne sont
 associées qu'au fichier ouvert, pour ne jamais lui voler le format. Tap à
 droite / swipe à gauche : page suivante ; tap à gauche / swipe à droite : page
 précédente ; swipe vers le haut ou le bas : défilement vertical dans une page
-plus haute que l'écran (le décalage est conservé sur les pages suivantes) ; tap
-en haut ou touche Back : fermeture.
+plus haute que l'écran (le décalage est conservé sur les pages suivantes). Un
+tap dans la bande du haut ouvre le menu du haut de KOReader ; la touche Back
+ferme ce menu s'il est ouvert, sinon la vue.
+
+Le menu du haut est un `TouchMenu` KOReader à onglets d'icônes, comme celui des
+autres lecteurs. L'onglet « réglages » donne accès au dialogue des tailles (le
+même que celui de l'appui long) et à l'affichage de la bande de position ;
+l'icône navigateur de fichiers (`appbar.filebrowser`) ferme la vue et ouvre le
+gestionnaire de fichiers au dossier de la partition. Un appui hors du menu le
+ferme sans changer de page.
 
 Le bas de l'écran affiche l'emplacement en mesures (« 12 / 64 »), une fine barre
 de progression (remplie selon la dernière mesure de la page) et l'icône de
