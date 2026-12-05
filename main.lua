@@ -73,7 +73,7 @@ do
   end
   _with_0.associate_type = function(self, suffix)
     local providers = G_reader_settings:readSetting("provider", { })
-    if providers[suffix] == self.name then
+    if providers[suffix] then
       return 
     end
     providers[suffix] = self.name

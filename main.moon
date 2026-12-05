@@ -79,7 +79,7 @@ Score = with WidgetContainer\extend
   -- Same key and shape as the global choice of the "Open with…" dialog.
   .associate_type = (suffix) =>
     providers = G_reader_settings\readSetting "provider", {}
-    return if providers[suffix] == @name
+    return if providers[suffix]
     providers[suffix] = @name
     G_reader_settings\saveSetting "provider", providers
     G_reader_settings\flush!
