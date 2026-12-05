@@ -31,7 +31,6 @@ local Viewer
 do
   local _with_0 = InputContainer:extend({
     name = "score_viewer",
-    modal = true,
     covers_fullscreen = true
   })
   _with_0.init = function(self)
@@ -322,6 +321,24 @@ do
     end), part_ctx, rotate_ctx, overlap_ctx)
     return true
   end
+  _with_0.main_menu_tab = function(self)
+    local ui = self.parent_ui
+    if not (ui and ui.menu) then
+      return nil
+    end
+    local menu = ui.menu
+    if not (menu.tab_item_table) then
+      menu:setUpdateItemTable()
+    end
+    local _list_0 = menu.tab_item_table
+    for _index_0 = 1, #_list_0 do
+      local tab = _list_0[_index_0]
+      if tab.id == "main" then
+        return tab
+      end
+    end
+    return nil
+  end
   _with_0.show_top_menu = function(self)
     if self.top_menu then
       return true
@@ -353,11 +370,14 @@ do
         end
       }
     }
+    local main_tab = self:main_menu_tab()
+    if main_tab then
+      table.insert(tab_item_table, main_tab)
+    end
     local container = CenterContainer:new({
       covers_header = true,
       ignore = "height",
-      dimen = Screen:getSize(),
-      modal = true
+      dimen = Screen:getSize()
     })
     local menu = TouchMenu:new({
       width = Screen:getWidth(),
@@ -590,6 +610,15 @@ do
   _with_0.onExit = function(self)
     Score_engine.close()
     return true
+  end
+  _with_0.onShowingReader = function(self)
+    if self.top_menu then
+      self:close_top_menu()
+    end
+    return self:onClose()
+  end
+  _with_0.onShowingScore = function(self)
+    return self:onShowingReader()
   end
   _with_0.restore_rotation = function(self)
     if not (self.original_rotation) then

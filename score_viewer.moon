@@ -36,7 +36,11 @@ BAR_HEIGHT = 3          -- progress bar thickness, in device-independent pixels
 
 Viewer = with InputContainer\extend
   name: "score_viewer"
-  modal: true
+  -- Not modal: UIManager stacks a newly shown widget above the topmost
+  -- *non-modal* window (uimanager.lua:241-254). A modal viewer would bury the
+  -- history/collection menus opened from the general tab underneath it. This
+  -- viewer still receives every gesture first: it is above the file manager
+  -- in the window stack and its gesture ranges cover the whole screen.
   covers_fullscreen: true
 
   .init = =>
@@ -279,9 +283,24 @@ Viewer = with InputContainer\extend
       part_ctx, rotate_ctx, overlap_ctx
     true
 
+  -- The general menu tab is KOReader's own "main" tab, taken from the UI that
+  -- opened the viewer. FileManager and ReaderUI both create their history,
+  -- collection and plugin widgets with `ui = self` and register them through
+  -- `ui.menu:registerToMainMenu`; `setUpdateItemTable` then applies the official
+  -- filemanager/reader menu order via MenuSorter. Passing that real UI along
+  -- (rather than a stand-in) is what keeps History/Favorites/Exit functional.
+  .main_menu_tab = =>
+    ui = @parent_ui
+    return nil unless ui and ui.menu
+    menu = ui.menu
+    menu\setUpdateItemTable! unless menu.tab_item_table
+    for tab in *menu.tab_item_table
+      return tab if tab.id == "main"
+    nil
+
   -- Same top menu as the other KOReader readers: a TouchMenu with icon tabs,
-  -- made of KOReader's own widgets. The file-browser tab closes the viewer and
-  -- returns to the file manager at the score's directory, like ReaderMenu's.
+  -- made of KOReader's own widgets. Score settings on the left, the file
+  -- browser as in ReaderMenu, and KOReader's general menu on the right.
   .show_top_menu = =>
     return true if @top_menu
     viewer = @
@@ -299,13 +318,16 @@ Viewer = with InputContainer\extend
         callback: -> viewer\on_file_browser!
       }
     }
-    -- The viewer is modal: the menu container must be modal as well, so it
-    -- stacks above it and gets the taps and the Back key before the viewer.
+    main_tab = @main_menu_tab!
+    table.insert tab_item_table, main_tab if main_tab
+    -- The container is shown after the viewer, so it is above it in the stack
+    -- and gets the taps and the Back key first. Like the viewer, it must not
+    -- be modal: submenus (History, Favorites…) are plain menus and would
+    -- otherwise be inserted underneath it.
     container = CenterContainer\new
       covers_header: true
       ignore: "height"
       dimen: Screen\getSize!
-      modal: true
     menu = TouchMenu\new
       width: Screen\getWidth!
       last_index: @last_top_tab
@@ -499,6 +521,17 @@ Viewer = with InputContainer\extend
   .onExit = =>
     Score_engine.close!
     true
+
+  -- ReaderUI:showReader broadcasts "ShowingReader" before showing another
+  -- document (readerui.lua:640); FileManager and ReaderUI close themselves on
+  -- it. A viewer must do the same, otherwise it would stay above the newly
+  -- opened book with its engine still running. "ShowingScore" is our own
+  -- equivalent for another auxiliary score, which FileManager:openFile opens
+  -- without that broadcast.
+  .onShowingReader = =>
+    @close_top_menu! if @top_menu
+    @onClose!
+  .onShowingScore = => @onShowingReader!
 
   -- Restore the rotation KOReader had before this viewer was opened. The flag
   -- makes this safe both from onClose and from a direct UIManager close.

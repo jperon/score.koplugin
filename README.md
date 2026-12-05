@@ -65,9 +65,19 @@ tap dans la bande du haut ouvre le menu du haut de KOReader ; la touche Back
 ferme ce menu s'il est ouvert, sinon la vue.
 
 Le menu du haut est un `TouchMenu` KOReader à onglets d'icônes, comme celui des
-autres lecteurs. L'onglet « réglages » donne accès au dialogue des tailles (le
-même que celui de l'appui long) et à l'affichage de la bande de position ;
-l'icône navigateur de fichiers (`appbar.filebrowser`) ferme la vue et ouvre le
+autres lecteurs : réglages de la partition à gauche, navigateur de fichiers au
+centre (`appbar.filebrowser`, comme dans ReaderMenu) et **menu général de
+KOReader à droite** (`appbar.menu`). Ce dernier n'est pas une recopie d'entrées :
+le visualiseur reprend l'onglet `main` tel que le construit l'interface qui a
+ouvert la partition (`FileManager` ou `ReaderUI`), avec son ordre officiel
+(`MenuSorter` et `filemanager_menu_order.lua` / `reader_menu_order.lua`) et les
+entrées enregistrées par les plugins via `addToMainMenu`. Historique, favoris,
+collections, quitter/redémarrer KOReader et les entrées des autres plugins sont
+donc les mêmes que dans le menu général. Ouvrir un livre depuis cet historique
+ferme proprement la visionneuse et arrête le moteur, exactement comme
+`ReaderUI:showReader` le fait pour un lecteur ; ouvrir une autre partition
+remplace la vue courante (`ShowingScore`, l'équivalent de `ShowingReader` pour
+les fournisseurs auxiliaires). L'icône navigateur ferme la vue et ouvre le
 gestionnaire de fichiers au dossier de la partition. Un appui hors du menu le
 ferme sans changer de page.
 
@@ -107,7 +117,9 @@ partitions (`DocumentRegistry` y résout le fournisseur déclaré par le plugin)
 Comme `reader.lua` ouvre le dernier fichier via `ReaderUI`, qui ignore les
 fournisseurs auxiliaires, le plugin laisse `lastfile` sur le dernier livre
 ordinaire de l'historique : démarrer « sur le dernier document » ne tombe pas
-sur « File is not supported ».
+sur « File is not supported ». L'historique s'ouvre aussi depuis l'onglet
+général de la visionneuse : toucher un livre y ferme la vue et rend la mémoire
+du serveur de gravure.
 
 ## Installation et construction
 
@@ -140,7 +152,11 @@ test/smoke_emulateur.sh          # émulateur KOReader sous Xvfb uniquement
 Le test de fumée vérifie aussi que la partition ouverte entre dans
 l'historique de l'émulateur (`history.lua`), puis la rouvre depuis la première
 entrée de l'historique ; captures `historique.png` et
-`historique_rouverte.png` dans `OUT`.
+`historique_rouverte.png` dans `OUT`. L'étape `mainmenu` touche le haut de
+l'écran, vérifie les trois onglets (le dernier étant `appbar.menu`), ouvre
+l'onglet général, presse « Historique » d'un vrai clic, puis ouvre un livre de
+l'historique : la vue et le moteur doivent disparaître (`topmenu_main_tab.png`,
+`topmenu_history_entry.png`, `topmenu_history.png`, `topmenu_book_open.png`).
 
 Les partitions de `samples/` ne servent qu'aux tests (`score_engine_spec.lua`
 les grave) et ne sont pas installées sur la liseuse ; `test_breaks_page.musicxml`

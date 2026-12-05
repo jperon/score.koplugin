@@ -1,5 +1,6 @@
 local DataStorage = require("datastorage")
 local DocumentRegistry = require("document/documentregistry")
+local Event = require("ui/event")
 local InfoMessage = require("ui/widget/infomessage")
 local PathChooser = require("ui/widget/pathchooser")
 local ReadHistory = require("readhistory")
@@ -61,8 +62,10 @@ do
   _with_0.open_score = function(self, path)
     local plugin = self
     local Viewer = require("score_viewer")
+    UIManager:broadcastEvent(Event:new("ShowingScore"))
     return UIManager:show(Viewer:new({
       path = path,
+      parent_ui = self.ui,
       on_opened = function()
         return plugin:record_opened(path)
       end

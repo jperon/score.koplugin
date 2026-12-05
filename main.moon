@@ -3,6 +3,7 @@
 
 DataStorage = require "datastorage"
 DocumentRegistry = require "document/documentregistry"
+Event = require "ui/event"
 InfoMessage = require "ui/widget/infomessage"
 PathChooser = require "ui/widget/pathchooser"
 ReadHistory = require "readhistory"
@@ -62,8 +63,16 @@ Score = with WidgetContainer\extend
   .open_score = (path) =>
     plugin = @
     Viewer = require "score_viewer"
+    -- Opening another score replaces the current viewer instead of stacking a
+    -- second modal over it. ReaderUI:showReader broadcasts "ShowingReader" for
+    -- the same purpose; auxiliary providers do not, so announce ours as well.
+    UIManager\broadcastEvent Event\new "ShowingScore"
     UIManager\show Viewer\new
       path: path
+      -- The menu's general tab is built from the UI that opened the viewer:
+      -- FileManager and ReaderUI both register their main-menu widgets with
+      -- `ui = self`, so their history/favorites callbacks keep working.
+      parent_ui: @ui
       -- Called once the score is really open, whatever way led here.
       on_opened: -> plugin\record_opened path
 

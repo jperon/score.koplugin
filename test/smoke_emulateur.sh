@@ -26,6 +26,11 @@
 #           "menu"       clic dans la bande du haut : menu ouvert, vue là ;
 #                        appui hors du menu (fermeture, page inchangée), Back
 #                        (fermeture du menu), puis icône navigateur (vue fermée)
+#           "mainmenu"   clic dans la bande du haut : trois onglets, le dernier
+#                        « appbar.menu » ; vrai clic sur cet onglet, puis vrai
+#                        clic sur « Historique » : l'historique s'ouvre, puis
+#                        ouvrir un livre ordinaire ferme proprement la vue et
+#                        arrête le moteur
 #           "back"       touche Back sans menu : la vue se ferme
 #
 # La partition de test est ouverte SANS passer par le menu du plugin : reader.lua
@@ -70,6 +75,8 @@ D=${DISPLAY_NUM:-98}
 SRV=${SCORETK_ENGRAVE_SERVE:-/home/jacques/tmp/scoretk/wt-ffi/target/debug/scoretk-engrave-serve}
 CTRL="$HERE/tmp/smoke-ctrl-$$"
 mkdir -p "$HERE/tmp" "$OUT" "$CTRL"
+BOOK="$OUT/smoke_book.txt"
+printf 'Smoke test book\n\nOpening it from the viewer must close the score viewer.\n' > "$BOOK"
 
 EMU="$KOROOT/koreader-emulator-x86_64-unknown-linux-gnu-debug/koreader"
 LINK="$EMU/plugins/score.koplugin"
@@ -138,10 +145,12 @@ local Event = require("ui/event")
 local FileManager = require("apps/filemanager/filemanager")
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
+local ReadHistory = require("readhistory")
 local Settings = require("score_settings")
 local Test = WidgetContainer:extend{ name = "zzscoretest" }
 local ctrl = os.getenv("SCORETK_SMOKE_CTRL")
 local open_path = os.getenv("SCORETK_SMOKE_OPEN")
+local book_path = os.getenv("SCORETK_SMOKE_BOOK")
 local Screen = Device.screen
 
 local last_viewer
@@ -219,9 +228,16 @@ local function modal_count()
   return n
 end
 
--- État du menu du haut, points à toucher pour l'ouvrir et pour l'icône
--- navigateur (repère racine de la fenêtre Xvfb), calculés à partir des widgets
--- KOReader réellement à l'écran.
+local function widget_in_stack(widget)
+  for _, entry in ipairs(UIManager._window_stack) do
+    if entry.widget == widget then return 1 end
+  end
+  return 0
+end
+
+-- État du menu du haut, points à toucher pour l'ouvrir, pour l'icône
+-- navigateur et pour l'onglet général / son entrée Historique (repère racine
+-- de la fenêtre Xvfb), calculés à partir des widgets KOReader à l'écran.
 local function write_top_menu_state(viewer, path)
   local viewer_in_stack = 0
   for _, entry in ipairs(UIManager._window_stack) do
@@ -252,29 +268,71 @@ local function write_top_menu_state(viewer, path)
         and not (d and gx >= d.x and gx <= d.x + d.w and gy >= d.y and gy <= d.y + d.h)
     end)
   end
+  local main_x, main_y, main_index
+  local history_x, history_y
+  local main_id, main_items, history_open = 0, -1, 0
   if menu then
     for i, tab in ipairs(menu.tab_item_table) do
+      local button = menu.bar and menu.bar.icon_widgets and menu.bar.icon_widgets[i]
+      local d = button and button.dimen
       if tab.icon == "appbar.filebrowser" then
-        local button = menu.bar and menu.bar.icon_widgets and menu.bar.icon_widgets[i]
-        local d = button and button.dimen
         if d then
           local cx, cy = d.x + d.w / 2, d.y + d.h / 2
           file_x, file_y = tap_point_where(function(gx, gy)
             return math.abs(gx - cx) <= 6 and math.abs(gy - cy) <= 6
           end)
         end
-        break
+      elseif tab.icon == "appbar.menu" then
+        main_index = i
+        main_id = tab.id == "main" and 1 or 0
+        main_items = #tab
+        if d then
+          local cx, cy = d.x + d.w / 2, d.y + d.h / 2
+          main_x, main_y = tap_point_where(function(gx, gy)
+            return math.abs(gx - cx) <= 6 and math.abs(gy - cy) <= 6
+          end)
+        end
+      end
+    end
+    -- L'entrée n'est atteignable que quand l'onglet général est affiché : c'est
+    -- le cas après un vrai clic sur son icône. Le centre de la ligne est
+    -- calculé depuis VerticalGroup._offsets, comme le fait paintTo.
+    if main_index and menu.cur_tab == main_index then
+      local group = menu.item_group
+      local size = group and group:getSize()
+      if size then
+        for i, child in ipairs(group) do
+          if child.item and child.item.id == "history" then
+            local off = group._offsets[i]
+            if off then
+              local cx = math.floor((size.w - off.x) / 2) + off.x / 2
+              local cy = off.y + child:getSize().h / 2
+              history_x, history_y = tap_point_where(function(gx, gy)
+                return math.abs(gx - cx) <= 15 and math.abs(gy - cy) <= 15
+              end)
+            end
+            break
+          end
+        end
       end
     end
   end
+  local FileManager = require("apps/filemanager/filemanager")
+  local fm = FileManager.instance
+  history_open = fm and fm.history and fm.history.booklist_menu
+    and widget_in_stack(fm.history.booklist_menu) or 0
   local f = io.open(path, "w")
   if f then
-    f:write(string.format("%d %d %d %s %s %s %s %s %s %d %s\n",
+    f:write(string.format("%d %d %d %s %s %s %s %s %s %d %s %s %s %d %d %s %s %d %d\n",
       menu_in_stack, viewer_in_stack, #icons,
       tostring(top_x or -1), tostring(top_y or -1),
       tostring(file_x or -1), tostring(file_y or -1),
       tostring(out_x or -1), tostring(out_y or -1),
-      viewer.page or -1, table.concat(icons, ",")))
+      viewer.page or -1, #icons > 0 and table.concat(icons, ",") or "-",
+      tostring(main_x or -1), tostring(main_y or -1),
+      main_id, main_items,
+      tostring(history_x or -1), tostring(history_y or -1),
+      history_open, (viewer.parent_ui and viewer.parent_ui.menu) and 1 or 0))
     f:close()
   end
 end
@@ -524,7 +582,7 @@ end
 function Test:init()
   self.opened = false
   self.poll = function()
-    for _, name in ipairs({ "suspend", "resume", "rotate", "overlap", "sizes", "close", "dialog", "footer_reset", "footer_state", "footer_park", "topmenu_state" }) do
+    for _, name in ipairs({ "suspend", "resume", "rotate", "overlap", "sizes", "close", "dialog", "footer_reset", "footer_state", "footer_park", "topmenu_state", "book_from_history" }) do
       local path = ctrl .. "/" .. name
       local f = io.open(path, "r")
       if f then
@@ -545,6 +603,34 @@ function Test:init()
         elseif name == "topmenu_state" then
           local viewer = find_viewer() or last_viewer
           if viewer then write_top_menu_state(viewer, ctrl .. "/topmenu_state_out") end
+        elseif name == "book_from_history" then
+          -- Presse l'entrée du livre de test dans l'historique déjà ouvert.
+          -- CoverBrowser peut être en mosaïque : chercher le widget de l'entrée
+          -- et appeler onTapSelect, exactement comme le fait un tap dessus.
+          local found = 0
+          local fm = FileManager.instance
+          local menu = fm and fm.history and fm.history.booklist_menu
+          local function find_entry(widget)
+            if widget.entry and widget.entry.file == book_path then
+              return widget
+            end
+            for _, child in ipairs(widget) do
+              if type(child) == "table" then
+                local hit = find_entry(child)
+                if hit then return hit end
+              end
+            end
+          end
+          local item = menu and find_entry(menu.item_group)
+          if item and item.onTapSelect then
+            item:onTapSelect()
+            found = 1
+          end
+          local f = io.open(ctrl .. "/book_from_history_out", "w")
+          if f then
+            f:write(found, "\n")
+            f:close()
+          end
         elseif name == "footer_reset" then
           local viewer = find_viewer()
           if viewer then
@@ -608,9 +694,19 @@ function Test:init()
     -- résolution que pour un tap dans le gestionnaire ou l'historique :
     -- le plugin est fournisseur du fichier via DocumentRegistry.
     local fm = FileManager.instance
-    if open_path and not self.opened and fm and fm["score"] then
+    -- Le plugin est instancié à nouveau dans chaque ReaderUI : un seul
+    -- obstacle global, sinon le lecteur suivant rouvre la partition.
+    if open_path and not _G.__score_smoke_opened and fm and fm["score"] then
+      _G.__score_smoke_opened = true
       self.opened = true
       fm:openFile(open_path)
+    end
+    -- Un livre ordinaire est ajouté juste après la partition dans l'historique :
+    -- l'ouvrir depuis l'onglet général doit fermer la visionneuse et le moteur.
+    if self.opened and book_path and not self.book_added
+      and ReadHistory:getIndexByFile(open_path) then
+      self.book_added = true
+      ReadHistory:addItem(book_path, os.time() - 3600)
     end
     UIManager:scheduleIn(0.2, self.poll)
   end
@@ -660,7 +756,7 @@ setsid nice -n 19 ionice -c3 prlimit --as=3000000000 env PATH="$WPATH:$PATH" LC_
   EMULATE_READER_W=${SMOKE_W:-800} EMULATE_READER_H=${SMOKE_H:-1100} EMULATE_READER_DPI=160 \
   LD_LIBRARY_PATH="$SDL_LIB:${LD_LIBRARY_PATH:-}" \
   SCORETK_ENGRAVE_SERVE="$SRV" SCORETK_SMOKE_CTRL="$CTRL" \
-  SCORETK_SMOKE_OPEN="$SAMPLE" \
+  SCORETK_SMOKE_OPEN="$SAMPLE" SCORETK_SMOKE_BOOK="$BOOK" \
   sh -c 'cd "$1" && exec ./luajit reader.lua -d "$2"' sh "$EMU" "$HERE/samples" >"$LOG" 2>&1 &
 EPID=$!
 
@@ -679,6 +775,26 @@ engine_running() {
     done
   done
   return 1
+}
+
+# PID des serveurs scoretk descendants de notre émulateur (pour prouver que
+# l'ancien moteur meurt quand un fichier est ouvert depuis le menu général).
+engine_pids() {
+  for p in $(pgrep -f "$SRV" 2>/dev/null); do
+    cur=$p
+    hop=0
+    while [ $hop -lt 6 ]; do
+      ppid=$(ps -o ppid= -p "$cur" 2>/dev/null | tr -d ' ')
+      [ -z "$ppid" ] && break
+      if [ "$ppid" = "$EPID" ]; then
+        echo "$p"
+        break
+      fi
+      [ "$ppid" = "1" ] && break
+      cur=$ppid
+      hop=$((hop+1))
+    done
+  done
 }
 
 # Attend le premier rafraîchissement (max 120 s).
@@ -1021,6 +1137,91 @@ run_step() {
       echo "OK : icône navigateur -> menu et vue fermés, moteur arrêté"
       import -window root "$OUT/topmenu_filemanager.png"
       ;;
+    mainmenu)
+      # Le menu général est le troisième onglet, à droite : on l'ouvre par un
+      # vrai clic sur son icône, puis on touche l'entrée Historique et un livre
+      # ordinaire de l'historique. Ce dernier doit fermer la visionneuse et
+      # arrêter le moteur, comme le fait ReaderUI:showReader.
+      BEFORE=$(topmenu_read)
+      set -- $BEFORE
+      if [ "$1" != "0" ] || [ "$2" != "1" ] || [ "${19}" != "1" ]; then
+        echo "ÉCHEC : état initial avant ouverture du menu général ($BEFORE)" >&2
+        exit 1
+      fi
+      TX=$4; TY=$5
+      xdotool mousemove "$TX" "$TY" click 1
+      sleep 2
+      OPEN=$(topmenu_read)
+      set -- $OPEN
+      MX=${12}; MY=${13}
+      if [ "$1" != "1" ] || [ "$2" != "1" ] || [ "$3" != "3" ] \
+         || [ "${11}" != "appbar.settings,appbar.filebrowser,appbar.menu" ] \
+         || [ "${12}" = "-1" ] || [ "${13}" = "-1" ]; then
+        echo "ÉCHEC : menu général absent à droite ($OPEN)" >&2
+        exit 1
+      fi
+      if [ "${14}" != "1" ] || [ "${15}" -lt 5 ]; then
+        echo "ÉCHEC : onglet général incomplet ($OPEN)" >&2
+        exit 1
+      fi
+      echo "OK : trois onglets, menu général à droite (${15} entrées)"
+      import -window root "$OUT/topmenu_main_tab.png"
+
+      xdotool mousemove "$MX" "$MY" click 1
+      sleep 2
+      TAB=$(topmenu_read)
+      set -- $TAB
+      if [ "$1" != "1" ] || [ "${16}" = "-1" ] || [ "${17}" = "-1" ] \
+         || [ "${18}" != "0" ]; then
+        echo "ÉCHEC : entrée Historique introuvable dans l'onglet général ($TAB)" >&2
+        exit 1
+      fi
+      HX=${16}; HY=${17}
+      echo "OK : entrée Historique présente dans l'onglet général"
+      import -window root "$OUT/topmenu_history_entry.png"
+
+      OLDPID=$(engine_pids | head -1)
+      xdotool mousemove "$HX" "$HY" click 1
+      sleep 3
+      HIST=$(topmenu_read)
+      set -- $HIST
+      if [ "${18}" != "1" ]; then
+        echo "ÉCHEC : l'entrée Historique n'a pas ouvert l'historique ($HIST)" >&2
+        exit 1
+      fi
+      echo "OK : Historique ouvert depuis le menu général"
+      import -window root "$OUT/topmenu_history.png"
+
+      rm -f "$CTRL/book_from_history_out"
+      touch "$CTRL/book_from_history"
+      i=0
+      while [ ! -s "$CTRL/book_from_history_out" ] && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done
+      if [ "$(cat "$CTRL/book_from_history_out" 2>/dev/null)" != "1" ]; then
+        echo "ÉCHEC : entrée du livre de test introuvable dans l'historique" >&2
+        exit 1
+      fi
+      sleep 4
+      i=0
+      while [ $i -lt 20 ] && engine_running; do sleep 1; i=$((i+1)); done
+      CLOSED=$(topmenu_read)
+      set -- $CLOSED
+      if [ "$2" != "0" ]; then
+        echo "ÉCHEC : la vue n'est pas fermée après ouverture du livre ($CLOSED)" >&2
+        exit 1
+      fi
+      if engine_running; then
+        echo "ÉCHEC : moteur encore vivant après ouverture du livre" >&2
+        exit 1
+      fi
+      for p in $(engine_pids); do
+        if [ "$p" = "$OLDPID" ]; then
+          echo "ÉCHEC : ancien moteur $OLDPID encore vivant" >&2
+          exit 1
+        fi
+      done
+      echo "OK : livre ouvert depuis l'historique -> vue fermée, moteur arrêté"
+      import -window root "$OUT/topmenu_book_open.png"
+      ;;
     back)
       # Aucun menu ouvert : la touche Back ferme la vue et arrête le moteur.
       CURRENT=$(topmenu_read)
@@ -1101,7 +1302,8 @@ if [ "$#" -eq 0 ]; then
        "overlap" "shot apres_overlap" "footer" \
        "sizes" "shot apres_sizes" \
        "suspend" "resume" "shot apres_reveil" "click 150 600" \
-       "shot page_precedente" "close" "history" "back" "history" "menu"
+       "shot page_precedente" "close" "history" "back" "history" "menu" \
+       "history" "mainmenu"
 fi
 for etape in "$@"; do run_step "$etape"; done
 
