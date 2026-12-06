@@ -1,10 +1,19 @@
 local ffi = require("ffi")
 require("ffi/posix_h")
 local C = ffi.C
+pcall(ffi.cdef, [[struct utsname {
+  char sysname[65];
+  char nodename[65];
+  char release[65];
+  char version[65];
+  char machine[65];
+};]])
 pcall(ffi.cdef, [[int execv(const char *, char *const[]);
 typedef void (*st_signal_handler_t)(int);
 st_signal_handler_t signal(int, st_signal_handler_t);
-int scoretk_ffi_serve(int in_fd, int out_fd);
+int uname(struct utsname *);
+void *dlopen(const char *, int);
+void *dlsym(void *, const char *);
 ]])
 pcall(function()
   return C.signal(13, ffi.cast("st_signal_handler_t", 1))
@@ -20,10 +29,51 @@ local VERSION_TIMEOUT = 5000
 local BIN_NAME = "scoretk-engrave-serve"
 local ENV_VAR = "SCORETK_ENGRAVE_SERVE"
 local LIB_NAME = "libscoretk_ffi.so"
+local RTLD_NOW = 2
 local ABI_BY_ARCH = {
   arm64 = "arm64-v8a",
-  arm = "armeabi-v7a"
+  arm = "armeabi-v7a",
+  x64 = "x86_64",
+  x86 = "x86"
 }
+local ABI_BY_MACHINE = {
+  aarch64 = "arm64-v8a",
+  arm64 = "arm64-v8a",
+  armv7l = "armeabi-v7a",
+  armv8l = "armeabi-v7a",
+  armv6l = "armeabi-v7a",
+  x86_64 = "x86_64",
+  i686 = "x86",
+  i386 = "x86"
+}
+local LINUX_ARCH_BY_MACHINE = {
+  aarch64 = "aarch64",
+  arm64 = "aarch64",
+  armv7l = "armv7",
+  armv8l = "armv7",
+  x86_64 = "x86_64",
+  i686 = "i686",
+  i386 = "i686"
+}
+local VALID_ABIS = {
+  ["arm64-v8a"] = true,
+  ["armeabi-v7a"] = true,
+  x86 = true,
+  x86_64 = true
+}
+local lfs = nil
+local _list_0 = {
+  "libs/libkoreader-lfs",
+  "lfs"
+}
+for _index_0 = 1, #_list_0 do
+  local nom = _list_0[_index_0]
+  local ok, mod = pcall(require, nom)
+  if ok and mod and mod.currentdir then
+    lfs = mod
+    break
+  end
+end
 local source = debug.getinfo(1, "S").source
 local plugin_dir = source:match("^@(.*)/[^/]+$" or ".")
 local is_android
@@ -41,20 +91,58 @@ local abi_for_arch
 abi_for_arch = function(arch)
   return ABI_BY_ARCH[arch]
 end
+local abi_for_machine
+abi_for_machine = function(machine)
+  return ABI_BY_MACHINE[machine]
+end
+local linux_arch_for_machine
+linux_arch_for_machine = function(machine)
+  return LINUX_ARCH_BY_MACHINE[machine]
+end
+local uname_machine
+uname_machine = function()
+  local ok, buf = pcall(ffi.new, "struct utsname")
+  if not (ok) then
+    return nil
+  end
+  local ret
+  ok, ret = pcall(C.uname, buf)
+  if not (ok and ret == 0) then
+    return nil
+  end
+  return ffi.string(buf.machine)
+end
+local abi_android
+abi_android = function()
+  local ok, android = pcall(require, "android")
+  if ok and type(android) == "table" and type(android.abi) == "string" and android.abi ~= "" then
+    return android.abi
+  end
+  local machine = uname_machine()
+  local abi
+  if machine then
+    abi = abi_for_machine(machine)
+  end
+  if abi then
+    return abi
+  end
+  return abi_for_arch(jit and jit.arch)
+end
 local lib_path_for_arch
 lib_path_for_arch = function(arch)
-  local abi = abi_for_arch(arch)
-  if not (abi) then
+  local abi = ABI_BY_ARCH[arch] or arch
+  if not (VALID_ABIS[abi]) then
     return nil, "unsupported architecture: " .. tostring(tostring(arch))
   end
   return tostring(plugin_dir) .. "/lib/" .. tostring(abi) .. "/" .. tostring(LIB_NAME)
 end
 local find_library
 find_library = function()
-  if not (jit and jit.arch) then
-    return nil, "unknown architecture: " .. tostring(tostring(jit and jit.arch))
+  local abi = abi_android()
+  if not (abi) then
+    return nil, "unknown Android ABI: " .. tostring(tostring(abi))
   end
-  local path, err = lib_path_for_arch(jit.arch)
+  local path, err = lib_path_for_arch(abi)
   if not (path) then
     return nil, err
   end
@@ -62,6 +150,40 @@ find_library = function()
     return nil, tostring(path) .. ": introuvable"
   end
   return path
+end
+local private_library
+private_library = function(source)
+  local ok, android = pcall(require, "android")
+  if not (ok and type(android) == "table" and type(android.dir) == "string") then
+    return nil, "android.dir unavailable"
+  end
+  local dest = tostring(android.dir) .. "/" .. tostring(LIB_NAME)
+  if lfs and lfs.attributes then
+    local src_size = lfs.attributes(source, "size")
+    local dst_size = lfs.attributes(dest, "size")
+    if src_size and src_size == dst_size then
+      return dest
+    end
+  end
+  local input = io.open(source, "rb")
+  if not (input) then
+    return nil, "cannot read " .. tostring(source)
+  end
+  local output = io.open(dest, "wb")
+  if not (output) then
+    input:close()
+    return nil, "cannot write " .. tostring(dest)
+  end
+  while true do
+    local block = input:read(65536)
+    if not (block) then
+      break
+    end
+    output:write(block)
+  end
+  input:close()
+  output:close()
+  return dest
 end
 local Blitbuffer = nil
 local get_blitbuffer
@@ -115,12 +237,18 @@ now_ms = function()
 end
 local find_executable
 find_executable = function()
-  local candidates = {
-    plugin_dir .. "/bin/" .. BIN_NAME
-  }
+  local candidates = { }
   local from_env = os.getenv(ENV_VAR)
   if from_env and from_env ~= "" then
     table.insert(candidates, from_env)
+  end
+  local machine = uname_machine()
+  local arch
+  if machine then
+    arch = linux_arch_for_machine(machine)
+  end
+  if arch then
+    table.insert(candidates, tostring(plugin_dir) .. "/bin/linux-" .. tostring(arch) .. "/" .. tostring(BIN_NAME))
   end
   local errors = { }
   for _index_0 = 1, #candidates do
@@ -170,13 +298,27 @@ start = function()
   end
   local android = is_android()
   local exe = nil
-  local lib_path = nil
+  local private_path = nil
+  local nom_bib = nil
+  local nom_symbole = nil
   if android then
     local ok, found = pcall(find_library)
     if not (ok) then
       return nil, tostring(found)
     end
-    lib_path = found
+    local copied
+    ok, copied = pcall(private_library, found)
+    if not (ok) then
+      return nil, tostring(copied)
+    end
+    if not (copied) then
+      return nil, "cannot install FFI library: " .. tostring(tostring(copied))
+    end
+    private_path = copied
+    nom_bib = ffi.new("char[?]", #private_path + 1)
+    ffi.copy(nom_bib, private_path)
+    nom_symbole = ffi.new("char[?]", 20)
+    ffi.copy(nom_symbole, "scoretk_ffi_serve")
   else
     local ok, found = pcall(find_executable)
     if not (ok) then
@@ -203,12 +345,17 @@ start = function()
   end
   if child == 0 then
     if android then
-      local ok, rc = pcall(function()
-        local loaded = ffi.load(lib_path)
-        return loaded.scoretk_ffi_serve(to_child[0], from_child[1])
-      end)
-      local code = ok and rc == 0 and 0 or 1
-      C._exit(code)
+      local bib = C.dlopen(nom_bib, RTLD_NOW)
+      if not (bib) then
+        C._exit(127)
+      end
+      local sym = C.dlsym(bib, nom_symbole)
+      if not (sym) then
+        C._exit(127)
+      end
+      local fn = ffi.cast("int (*)(int, int)", sym)
+      local code = fn(to_child[0], from_child[1])
+      C._exit(code == 0 and 0 or 1)
     end
     C.dup2(to_child[0], 0)
     C.dup2(from_child[1], 1)
@@ -491,8 +638,20 @@ M = {
   abi_for_arch = function(arch)
     return abi_for_arch(arch)
   end,
+  abi_for_machine = function(machine)
+    return abi_for_machine(machine)
+  end,
+  linux_arch_for_machine = function(machine)
+    return linux_arch_for_machine(machine)
+  end,
   lib_path_for_arch = function(arch)
     return lib_path_for_arch(arch)
+  end,
+  machine = function()
+    return uname_machine()
+  end,
+  private_library = function(path)
+    return private_library(path)
   end,
   pid = function()
     return pid
