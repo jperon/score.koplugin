@@ -66,9 +66,12 @@ associées qu'au fichier ouvert, pour ne jamais lui voler le format. Tap à
 droite / swipe à gauche : page suivante ; tap à gauche / swipe à droite : page
 précédente ; swipe vers le haut ou le bas : défilement vertical dans une page
 plus haute que l'écran (le décalage est conservé sur les pages suivantes). Un
-tap dans la bande du haut, un swipe vers le bas depuis cette bande ou la touche
-Menu ouvrent le menu du haut de KOReader ; la touche Back ferme ce menu s'il est
-ouvert, sinon la vue.
+tap dans les zones de menu standard de KOReader (`DTAP_ZONE_MENU` et
+`DTAP_ZONE_MENU_EXT`, lues dans `G_defaults`), un swipe vers le bas depuis l'une
+de ces zones ou la touche Menu ouvrent le menu du haut ; la touche Back ferme ce
+menu s'il est ouvert, sinon la vue. Les zones personnalisées dans les réglages
+avancés de KOReader sont donc respectées, et le tap sur la barre de position
+comme le tournage de page gardent leur zone.
 
 Le menu du haut est un `TouchMenu` KOReader à onglets d'icônes, comme celui des
 autres lecteurs : réglages de la partition à gauche, navigateur de fichiers au
@@ -163,13 +166,15 @@ privé de KOReader avant le `fork`, puis le fils fait `dlopen` + `dlsym` et sert
 le protocole sur les tubes hérités avant `_exit`.
 
 Construction depuis le sous-module scoretk (`tools/build-scoretk.sh
-kobo|linux|linux-<arch>|android|all`, exécuté avec `nice -n 19 ionice -c3`) :
+kobo|linux|linux-<arch>|android|android-<abi>|all`, exécuté avec `nice -n 19
+ionice -c3`) :
 
 ```
 tools/build-scoretk.sh kobo           # bin/linux-armv7 (Kobo uniquement)
 tools/build-scoretk.sh linux          # les quatre architectures Linux
 tools/build-scoretk.sh linux-x86_64   # une seule cible, pour vérifier le script
 tools/build-scoretk.sh android        # les quatre ABI Android
+tools/build-scoretk.sh android-arm64-v8a  # une seule ABI
 ```
 
 Le plug-in utilise `scoretk/scripts/build-engrave-serve-linux.sh

@@ -95,6 +95,15 @@ G_reader_settings = {
     flush = function() end,
 }
 
+-- Distinctive values: the viewer must follow these, not a fixed pixel strip.
+local menu_zones = {
+    DTAP_ZONE_MENU = { x = 0, y = 0, w = 1, h = 0.12 },
+    DTAP_ZONE_MENU_EXT = { x = 0.25, y = 0, w = 0.5, h = 0.25 },
+}
+G_defaults = {
+    readSetting = function(_, key) return menu_zones[key] end,
+}
+
 local Score = require("score_main")
 local Settings = require("score_settings")
 local Viewer = require("score_viewer")
@@ -138,6 +147,8 @@ print("OK: plugin main menu exposes all score settings")
 -- The viewer's Score tab carries the same items, plus the score-only ones.
 local viewer = setmetatable({
     last_top_tab = 1,
+    w = 600,
+    h = 800,
     path = "samples/test.abc",
     parts = { { index = 0, name = "Voice" } },
 }, { __index = Viewer })
@@ -149,9 +160,40 @@ for _, text in ipairs(wanted) do
         assert(tab_items[text], "missing viewer menu entry: " .. text)
     end
 end
-assert(viewer:onSwipe(nil, { direction = "south", start_pos = { y = 5 } }),
-    "a swipe down from the top strip must open the menu")
-print("OK: Score tab exposes the settings and the top-strip gesture opens it")
+viewer.menu_zones = viewer:read_menu_zones()
+assert(viewer.menu_zones[1] == menu_zones.DTAP_ZONE_MENU
+    and viewer.menu_zones[2] == menu_zones.DTAP_ZONE_MENU_EXT,
+    "the viewer did not read DTAP_ZONE_MENU from G_defaults")
+
+-- Gesture routing with the standard zones: the central extension reaches
+-- y=200 here, well below any fixed pixel strip, while page turns and the
+-- position bar keep their own areas.
+local opened, turned, navigated, scrolled = 0, nil, nil, nil
+function viewer:show_top_menu() opened = opened + 1; return true end
+function viewer:turn(delta) turned = delta; return true end
+function viewer:go_to_ratio(ratio) navigated = ratio; return true end
+function viewer:scroll_by(delta) scrolled = delta; return true end
+function viewer:scroll_step() return 100 end
+function viewer:in_footer_zone(_, py) return py >= 760 end
+function viewer:bar_dimen() return { x = 200, y = 790, w = 360, h = 3 } end
+viewer.footer_visible = true
+
+viewer:onTap(nil, { pos = { x = 300, y = 180 } })
+assert(opened == 1, "tap in DTAP_ZONE_MENU_EXT must open the menu")
+viewer:onTap(nil, { pos = { x = 30, y = 120 } })
+assert(opened == 1 and turned == -1,
+    "tap outside the menu zones must still turn the page back")
+viewer:onTap(nil, { pos = { x = 500, y = 300 } })
+assert(turned == 1, "tap on the right must still turn the page forward")
+viewer:onTap(nil, { pos = { x = 300, y = 790 } })
+assert(navigated ~= nil and turned == 1,
+    "a tap on the position bar must navigate, not open the menu")
+viewer:onSwipe(nil, { direction = "south", start_pos = { x = 300, y = 180 } })
+assert(opened == 2, "swipe down inside the menu zones must open the menu")
+viewer:onSwipe(nil, { direction = "south", start_pos = { x = 30, y = 300 } })
+assert(scrolled == -100 and opened == 2,
+    "swipe down outside the menu zones must still scroll the page")
+print("OK: Score tab entries and KOReader menu zones (tap/swipe) preserve paging and the bar")
 
 -- Menu actions persist and tell an open viewer whether to re-engrave.
 local function last_event()

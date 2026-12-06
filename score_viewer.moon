@@ -24,7 +24,28 @@ Screen = Device.screen
 
 import max, min from math
 
-TOP_STRIP = 60       -- tap or swipe down there to open the KOReader top menu
+-- KOReader's own menu tap zones, as ratios of the screen. They are read from
+-- G_defaults at runtime so a user who customised them in "Advanced settings"
+-- gets the same reach as in the reader. The fallbacks are KOReader's defaults.
+read_menu_zone = (key, fallback) ->
+  defaults = G_defaults
+  if type(defaults) == "table" and type(defaults.readSetting) == "function"
+    zone = defaults\readSetting key
+    return zone if type(zone) == "table" and zone.x and zone.y and zone.w and zone.h
+  -- Host-side tests (and older frontends without luadefaults) use the plain
+  -- defaults table; the runtime plugin always has G_defaults from reader.lua.
+  ok, builtin = pcall require, "defaults"
+  return builtin[key] if ok and type(builtin) == "table" and type(builtin[key]) == "table"
+  fallback
+
+menu_zones = ->
+  {
+    read_menu_zone "DTAP_ZONE_MENU", DEFAULT_MENU_ZONE
+    read_menu_zone "DTAP_ZONE_MENU_EXT", DEFAULT_MENU_ZONE_EXT
+  }
+
+DEFAULT_MENU_ZONE = {x: 0, y: 0, w: 1, h: 1 / 8}
+DEFAULT_MENU_ZONE_EXT = {x: 1 / 4, y: 0, w: 2 / 4, h: 1 / 5}
 FOOTER_MARGIN = 14   -- left/right inset of the location text and progress bar
 SCROLLBAR_WIDTH = 3
 SCROLLBAR_MIN_THUMB = 30
@@ -32,6 +53,9 @@ BAR_HEIGHT = 3          -- progress bar thickness, in device-independent pixels
 
 Viewer = with InputContainer\extend
   name: "score_viewer"
+
+  -- Kept as a method so a rotation or a test can reread the user's zones.
+  .read_menu_zones = => menu_zones!
   -- Not modal: UIManager stacks a newly shown widget above the topmost
   -- *non-modal* window (uimanager.lua:241-254). A modal viewer would bury the
   -- history/collection menus opened from the general tab underneath it. This
@@ -40,6 +64,7 @@ Viewer = with InputContainer\extend
   covers_fullscreen: true
 
   .init = =>
+    @menu_zones = @read_menu_zones!
     -- Remember KOReader's own rotation before applying the one saved for the
     -- viewer; onClose puts it back. An unset setting leaves the screen alone.
     @original_rotation = Screen\getRotationMode!
@@ -445,6 +470,19 @@ Viewer = with InputContainer\extend
       target\paintRect rect.x + 1, rect.y + 1, fill_w, rect.h - 2,
         Blitbuffer.COLOR_DARK_GRAY
 
+  -- KOReader's menu tap zones, in screen ratios. `DTAP_ZONE_MENU` is the wide
+  -- top band, `DTAP_ZONE_MENU_EXT` a taller central extension; both come from
+  -- G_defaults so customised zones keep their usual reach.
+  .in_menu_zone = (px, py) =>
+    return false unless px ~= nil and py ~= nil
+    for zone in *@menu_zones
+      left = zone.x * @w
+      top = zone.y * @h
+      right = left + zone.w * @w
+      bottom = top + zone.h * @h
+      return true if px >= left and px < right and py >= top and py < bottom
+    false
+
   .in_footer_zone = (px, py) =>
     py >= @h - @footer_height!
 
@@ -568,7 +606,7 @@ Viewer = with InputContainer\extend
     pos = g.pos
     px = pos.x or pos[1]
     py = pos.y or pos[2]
-    if py < TOP_STRIP
+    if @in_menu_zone px, py
       @show_top_menu!
       return true
     if @in_footer_zone px, py
@@ -585,12 +623,14 @@ Viewer = with InputContainer\extend
     return @turn(-1) if px < @w / 2
     @turn 1
 
-  -- KOReader's usual menu gesture: a swipe down starting in the top strip.
+  -- KOReader's usual menu gesture: a swipe down starting inside either menu
+  -- zone, not just a narrow fixed strip.
   .menu_gesture = (g) =>
     return false unless g and g.direction == "south" and g.start_pos
     pos = g.start_pos
+    x = pos.x or pos[1]
     y = pos.y or pos[2]
-    y ~= nil and y < TOP_STRIP
+    @in_menu_zone x, y
 
   .onSwipe = (_, g) =>
     return @show_top_menu! if @menu_gesture g

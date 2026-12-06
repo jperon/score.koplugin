@@ -18,7 +18,40 @@ do
   local _obj_0 = math
   max, min = _obj_0.max, _obj_0.min
 end
-local TOP_STRIP = 60
+local read_menu_zone
+read_menu_zone = function(key, fallback)
+  local defaults = G_defaults
+  if type(defaults) == "table" and type(defaults.readSetting) == "function" then
+    local zone = defaults:readSetting(key)
+    if type(zone) == "table" and zone.x and zone.y and zone.w and zone.h then
+      return zone
+    end
+  end
+  local ok, builtin = pcall(require, "defaults")
+  if ok and type(builtin) == "table" and type(builtin[key]) == "table" then
+    return builtin[key]
+  end
+  return fallback
+end
+local menu_zones
+menu_zones = function()
+  return {
+    read_menu_zone("DTAP_ZONE_MENU", DEFAULT_MENU_ZONE),
+    read_menu_zone("DTAP_ZONE_MENU_EXT", DEFAULT_MENU_ZONE_EXT)
+  }
+end
+local DEFAULT_MENU_ZONE = {
+  x = 0,
+  y = 0,
+  w = 1,
+  h = 1 / 8
+}
+local DEFAULT_MENU_ZONE_EXT = {
+  x = 1 / 4,
+  y = 0,
+  w = 2 / 4,
+  h = 1 / 5
+}
 local FOOTER_MARGIN = 14
 local SCROLLBAR_WIDTH = 3
 local SCROLLBAR_MIN_THUMB = 30
@@ -26,10 +59,16 @@ local BAR_HEIGHT = 3
 local Viewer
 do
   local _with_0 = InputContainer:extend({
-    name = "score_viewer",
-    covers_fullscreen = true
+    name = "score_viewer"
   })
+  _with_0.read_menu_zones = function(self)
+    return menu_zones()
+  end
+  local _scrap_0 = {
+    covers_fullscreen = true
+  }
   _with_0.init = function(self)
+    self.menu_zones = self:read_menu_zones()
     self.original_rotation = Screen:getRotationMode()
     self.rotation_restored = false
     local saved_rotation = Settings.get_rotation()
@@ -508,6 +547,23 @@ do
       return target:paintRect(rect.x + 1, rect.y + 1, fill_w, rect.h - 2, Blitbuffer.COLOR_DARK_GRAY)
     end
   end
+  _with_0.in_menu_zone = function(self, px, py)
+    if not (px ~= nil and py ~= nil) then
+      return false
+    end
+    local _list_0 = self.menu_zones
+    for _index_0 = 1, #_list_0 do
+      local zone = _list_0[_index_0]
+      local left = zone.x * self.w
+      local top = zone.y * self.h
+      local right = left + zone.w * self.w
+      local bottom = top + zone.h * self.h
+      if px >= left and px < right and py >= top and py < bottom then
+        return true
+      end
+    end
+    return false
+  end
   _with_0.in_footer_zone = function(self, px, py)
     return py >= self.h - self:footer_height()
   end
@@ -659,7 +715,7 @@ do
     local pos = g.pos
     local px = pos.x or pos[1]
     local py = pos.y or pos[2]
-    if py < TOP_STRIP then
+    if self:in_menu_zone(px, py) then
       self:show_top_menu()
       return true
     end
@@ -685,8 +741,9 @@ do
       return false
     end
     local pos = g.start_pos
+    local x = pos.x or pos[1]
     local y = pos.y or pos[2]
-    return y ~= nil and y < TOP_STRIP
+    return self:in_menu_zone(x, y)
   end
   _with_0.onSwipe = function(self, _, g)
     if self:menu_gesture(g) then
