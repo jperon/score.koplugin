@@ -519,6 +519,7 @@ local note_scale = 1.0
 local text_scale = 1.0
 local part_sizes = { }
 local overlap = 0
+local hide_empty = false
 local log_warning
 log_warning = function(message)
   local ok, logger = pcall(require, "logger")
@@ -581,6 +582,31 @@ apply_overlap = function()
     return true
   end
   log_warning("set overlap ignored: " .. tostring(err))
+  return true
+end
+local apply_hide_empty
+apply_hide_empty = function()
+  local value = hide_empty and "on" or "off"
+  local ok, err = request("set hide-empty " .. tostring(value), VERSION_TIMEOUT)
+  if ok then
+    return true
+  end
+  if down then
+    ok, err = set_sizes()
+    if not (ok) then
+      return nil, err
+    end
+    ok, err = apply_overlap()
+    if not (ok) then
+      return nil, err
+    end
+    ok, err = request("set hide-empty " .. tostring(value), VERSION_TIMEOUT)
+    if not (ok) then
+      return nil, err
+    end
+    return true
+  end
+  log_warning("set hide-empty ignored: " .. tostring(err))
   return true
 end
 local page_once
@@ -680,6 +706,13 @@ M = {
     n = tonumber(n) or 0
     overlap = math.max(0, math.min(8, math.floor(n)))
     return true
+  end,
+  set_hide_empty = function(value)
+    hide_empty = value == true or value == "on"
+    return true
+  end,
+  hide_empty = function()
+    return hide_empty
   end,
   set_part_sizes = function(sizes)
     part_sizes = { }
@@ -824,6 +857,10 @@ M = {
       return nil, err
     end
     ok, err = apply_overlap()
+    if not (ok) then
+      return nil, err
+    end
+    ok, err = apply_hide_empty()
     if not (ok) then
       return nil, err
     end

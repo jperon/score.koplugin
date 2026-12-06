@@ -23,6 +23,7 @@ local EXTENSIONS = {
   midi = true,
   gabc = true
 }
+local active_viewer = nil
 local is_supported
 is_supported = function(path)
   if not (path) then
@@ -63,13 +64,29 @@ do
     local plugin = self
     local Viewer = require("score_viewer")
     UIManager:broadcastEvent(Event:new("ShowingScore"))
-    return UIManager:show(Viewer:new({
+    local viewer = Viewer:new({
       path = path,
       parent_ui = self.ui,
       on_opened = function()
         return plugin:record_opened(path)
+      end,
+      on_closed = function()
+        return plugin:unregister_viewer(viewer)
       end
-    }))
+    })
+    self:register_viewer(viewer)
+    return UIManager:show(viewer)
+  end
+  _with_0.get_active_viewer = function(self)
+    return active_viewer
+  end
+  _with_0.register_viewer = function(self, viewer)
+    active_viewer = viewer
+  end
+  _with_0.unregister_viewer = function(self, viewer)
+    if active_viewer == viewer then
+      active_viewer = nil
+    end
   end
   _with_0.associate_type = function(self, suffix)
     local providers = G_reader_settings:readSetting("provider", { })
@@ -138,10 +155,77 @@ do
       timeout = 10
     }))
   end
-  _with_0.show_size_dialog = function(self)
-    return Settings.show_dialog()
+  _with_0.notify_settings = function(self, reason)
+    return UIManager:broadcastEvent(Event:new("ScoreSettingsChanged", reason))
+  end
+  _with_0.show_setting = function(self, key)
+    local plugin = self
+    return Settings.show_size_spin(key, function(reason)
+      return plugin:notify_settings(reason)
+    end)
+  end
+  _with_0.show_overlap_setting = function(self)
+    local plugin = self
+    return Settings.show_overlap_spin(function(reason)
+      return plugin:notify_settings(reason)
+    end)
+  end
+  _with_0.reset_sizes = function(self)
+    local plugin = self
+    return Settings.reset_sizes(function(reason)
+      return plugin:notify_settings(reason)
+    end)
+  end
+  _with_0.toggle_hide_empty = function(self)
+    Settings.save_hide_empty(not Settings.get_hide_empty())
+    return self:notify_settings("layout")
+  end
+  _with_0.toggle_footer = function(self)
+    Settings.save_footer_visible(not Settings.get_footer_visible())
+    return self:notify_settings("visual")
+  end
+  _with_0.show_parts = function(self)
+    local viewer = self:get_active_viewer()
+    if not (viewer) then
+      return 
+    end
+    return Settings.show_parts_dialog({
+      path = viewer.path,
+      parts = viewer.parts,
+      on_sizes = function(sizes)
+        return viewer:set_part_sizes(sizes)
+      end
+    })
+  end
+  _with_0.rotate_score = function(self)
+    local viewer = self:get_active_viewer()
+    if viewer then
+      return viewer:rotate_view()
+    end
   end
   _with_0.addToMainMenu = function(self, menu_items)
+    local plugin = self
+    local settings = Settings.menu_items(function(reason)
+      return plugin:notify_settings(reason)
+    end)
+    table.insert(settings, {
+      text = _("Part sizes…"),
+      select_enabled_func = function()
+        return plugin:get_active_viewer() ~= nil
+      end,
+      callback = function()
+        return self:show_parts()
+      end
+    })
+    table.insert(settings, {
+      text = _("Rotate 90°"),
+      select_enabled_func = function()
+        return plugin:get_active_viewer() ~= nil
+      end,
+      callback = function()
+        return self:rotate_score()
+      end
+    })
     menu_items.score_viewer = {
       text = self.fullname,
       sorting_hint = "more_tools",
@@ -153,10 +237,8 @@ do
           end
         },
         {
-          text = _("Note and text size"),
-          callback = function()
-            return self:show_size_dialog()
-          end
+          text = _("Score settings"),
+          sub_item_table = settings
         },
         {
           text = _("About / version"),

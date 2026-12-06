@@ -6,8 +6,8 @@
 -- Protocol: `version`, `set <key> <value>`, `open <w> <h> <path>`, `parts`,
 -- `page <n>`, `measures <n>`, `close`, `quit`. The `set` keys are `scale`
 -- (0.07..3), `text` (0.1..3), `part <index> <percent>` (10..300, 100 clears the
--- override), `parts reset` and `overlap` (0..8); all of them affect the next
--- `open` only.
+-- override), `parts reset`, `overlap` (0..8) and `hide-empty` (on|off); all of
+-- them affect the next `open` only.
 -- Replies are `ok …` / `err <message>`; a page reply (`ok <bytes> <H>`) is
 -- followed by exactly w*H raw grey bytes (0 = black), row by row, without
 -- padding. H is the full engraved page height, at least the screen height;
@@ -410,6 +410,7 @@ note_scale = 1.0
 text_scale = 1.0
 part_sizes = {}
 overlap = 0
+hide_empty = false
 
 -- An old engine answers `err` to `set overlap`: that must not prevent the
 -- score from opening. Keep the message in KOReader's log (stdout in tests).
@@ -449,6 +450,25 @@ apply_overlap = ->
     return nil, err unless ok
     return true
   log_warning "set overlap ignored: #{err}"
+  true
+
+-- Hides staves with no notes from the second system on. Sent on every open,
+-- like overlap: a new child after suspend or a crash needs it again. An old
+-- engine answering `err` is logged and ignored; a transport failure reaps the
+-- child, so all persistent settings are replayed before the command is retried.
+apply_hide_empty = ->
+  value = hide_empty and "on" or "off"
+  ok, err = request "set hide-empty #{value}", VERSION_TIMEOUT
+  return true if ok
+  if down
+    ok, err = set_sizes!
+    return nil, err unless ok
+    ok, err = apply_overlap!
+    return nil, err unless ok
+    ok, err = request "set hide-empty #{value}", VERSION_TIMEOUT
+    return nil, err unless ok
+    return true
+  log_warning "set hide-empty ignored: #{err}"
   true
 
 -- One page attempt; transport failures mark the engine down, protocol errors
@@ -526,6 +546,15 @@ M = {
     n = tonumber(n) or 0
     overlap = math.max 0, math.min 8, math.floor n
     true
+
+  -- Hide staves without notes from the second system on (protocol value
+  -- `on`/`off`, default off). Persisted by the caller and replayed before
+  -- every open, including after a restart of the engine.
+  set_hide_empty: (value) ->
+    hide_empty = value == true or value == "on"
+    true
+
+  hide_empty: -> hide_empty
 
   -- Part percentages (0-based index → percent) used by the next opens, e.g.
   -- { [0] = 70 }. 100 removes the override; out-of-range values are dropped.
@@ -633,6 +662,8 @@ M = {
     ok, err = set_sizes!
     return nil, err unless ok
     ok, err = apply_overlap!
+    return nil, err unless ok
+    ok, err = apply_hide_empty!
     return nil, err unless ok
     line, err = request "open #{width} #{height} #{path}", OPEN_TIMEOUT
     return nil, err unless line

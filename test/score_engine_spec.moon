@@ -248,7 +248,7 @@ clear_file = (path) ->
   handle\close!
 
 -- Every `open` must be immediately preceded by `set parts reset`, the part
--- overrides, then `set scale`, `set text` and `set overlap`.
+-- overrides, then `set scale`, `set text`, `set overlap` and `set hide-empty`.
 assert_sized_opens = (log, scale, text_scale, part_lines, overlap) ->
   part_lines = part_lines or {}
   overlap = overlap or 0
@@ -261,6 +261,7 @@ assert_sized_opens = (log, scale, text_scale, part_lines, overlap) ->
   table.insert prefix, "set scale #{string.format '%.2f', scale}"
   table.insert prefix, "set text #{string.format '%.2f', text_scale}"
   table.insert prefix, "set overlap #{overlap}"
+  table.insert prefix, "set hide-empty #{Engine.hide_empty! and 'on' or 'off'}"
   opens = 0
   for i, line in ipairs lines
     continue unless line\match "^open "

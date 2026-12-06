@@ -4,7 +4,6 @@ local Device = require("device")
 local Font = require("ui/font")
 local Geom = require("ui/geometry")
 local GestureRange = require("ui/gesturerange")
-local IconWidget = require("ui/widget/iconwidget")
 local InfoMessage = require("ui/widget/infomessage")
 local InputContainer = require("ui/widget/container/inputcontainer")
 local RenderText = require("ui/rendertext")
@@ -20,10 +19,7 @@ do
   max, min = _obj_0.max, _obj_0.min
 end
 local TOP_STRIP = 60
-local ICON_SIZE = 32
-local ICON_NAME = "appbar.settings"
-local ICON_MARGIN = 14
-local ICON_TAP_FACTOR = 1.5
+local FOOTER_MARGIN = 14
 local SCROLLBAR_WIDTH = 3
 local SCROLLBAR_MIN_THUMB = 30
 local BAR_HEIGHT = 3
@@ -57,6 +53,7 @@ do
     self.text_scale = Settings.get(Settings.TEXT_KEY)
     self.part_sizes = Settings.get_part_sizes(self.path)
     self.overlap = Settings.get_overlap()
+    self.hide_empty = Settings.get_hide_empty()
     self.footer_visible = Settings.get_footer_visible()
     self.measure_first = nil
     self.measure_last = nil
@@ -66,6 +63,7 @@ do
     Score_engine.set_sizes(Settings.note_factor(), Settings.text_factor())
     Score_engine.set_part_sizes(self.part_sizes)
     Score_engine.set_overlap(self.overlap)
+    Score_engine.set_hide_empty(self.hide_empty)
     local pages, err = Score_engine.open(self.path, self.w, self.h)
     if pages then
       self.pages = pages
@@ -96,6 +94,14 @@ do
           }
         }
       }
+      local menu_group = Device.input.group.Menu
+      if menu_group then
+        self.key_events.ScoreMenu = {
+          {
+            menu_group
+          }
+        }
+      end
     end
   end
   _with_0.sync_screen = function(self)
@@ -204,8 +210,7 @@ do
     return true
   end
   _with_0.footer_height = function(self)
-    local size = max(Screen:scaleBySize(ICON_SIZE), Font:getFace("smallinfofont").size)
-    return size + ICON_MARGIN
+    return Font:getFace("smallinfofont").size + FOOTER_MARGIN
   end
   _with_0.max_offset = function(self)
     if not (self.buffer and self.page_h and self.page_h > self.h) then
@@ -257,6 +262,7 @@ do
     Score_engine.set_sizes(self.note_scale / 100 * Settings.BASE_NOTE_SCALE, self.text_scale / 100)
     Score_engine.set_part_sizes(self.part_sizes)
     Score_engine.set_overlap(self.overlap)
+    Score_engine.set_hide_empty(self.hide_empty)
     local pages, err = Score_engine.open(self.path, self.open_w, self.open_h)
     if not (pages) then
       self.error = err or _("Cannot open this score")
@@ -287,38 +293,43 @@ do
     UIManager:setDirty(nil, "full")
     return true
   end
-  _with_0.show_size_dialog = function(self)
+  _with_0.onScoreSettingsChanged = function(self, reason)
+    self.note_scale = Settings.get(Settings.NOTE_KEY)
+    self.text_scale = Settings.get(Settings.TEXT_KEY)
+    self.overlap = Settings.get_overlap()
+    self.hide_empty = Settings.get_hide_empty()
+    self.footer_visible = Settings.get_footer_visible()
+    if self.suspended then
+      Score_engine.set_sizes(self.note_scale / 100 * Settings.BASE_NOTE_SCALE, self.text_scale / 100)
+      Score_engine.set_part_sizes(self.part_sizes)
+      Score_engine.set_overlap(self.overlap)
+      Score_engine.set_hide_empty(self.hide_empty)
+      return true
+    end
+    if reason == "visual" then
+      UIManager:setDirty(self, "ui")
+      return true
+    end
+    self:reopen()
+    return true
+  end
+  _with_0.set_part_sizes = function(self, sizes)
+    self.part_sizes = sizes
+    Score_engine.set_part_sizes(sizes)
+    return self:apply_sizes()
+  end
+  _with_0.show_parts_dialog = function(self)
+    if not (self.path and #self.parts > 0) then
+      return false
+    end
     local viewer = self
-    local on_apply
-    on_apply = function(note, text)
-      viewer.note_scale = note
-      viewer.text_scale = text
-      return viewer:apply_sizes()
-    end
-    local on_part_sizes
-    on_part_sizes = function(sizes)
-      viewer.part_sizes = sizes
-      return viewer:apply_sizes()
-    end
-    local part_ctx = {
+    Settings.show_parts_dialog({
       path = self.path,
       parts = self.parts,
-      on_sizes = on_part_sizes
-    }
-    local rotate_ctx = {
-      on_rotate = function()
-        return viewer:rotate_view()
+      on_sizes = function(sizes)
+        return viewer:set_part_sizes(sizes)
       end
-    }
-    local overlap_ctx = {
-      on_overlap = function(value)
-        viewer.overlap = value
-        return viewer:apply_sizes()
-      end
-    }
-    self.size_dialog = Settings.show_dialog(on_apply, (function()
-      self.size_dialog = nil
-    end), part_ctx, rotate_ctx, overlap_ctx)
+    })
     return true
   end
   _with_0.main_menu_tab = function(self)
@@ -344,23 +355,31 @@ do
       return true
     end
     local viewer = self
+    local score_tab = {
+      icon = "appbar.settings",
+      text = _("Score")
+    }
+    local _list_0 = Settings.menu_items(function(reason)
+      return viewer:onScoreSettingsChanged(reason)
+    end)
+    for _index_0 = 1, #_list_0 do
+      local item = _list_0[_index_0]
+      table.insert(score_tab, item)
+    end
+    table.insert(score_tab, {
+      text = _("Part sizes…"),
+      callback = function()
+        return viewer:show_parts_dialog()
+      end
+    })
+    table.insert(score_tab, {
+      text = _("Rotate 90°"),
+      callback = function()
+        return viewer:rotate_view()
+      end
+    })
     local tab_item_table = {
-      {
-        icon = "appbar.settings",
-        text = _("Score"),
-        {
-          text = _("Note and text size…"),
-          callback = function()
-            return viewer:show_size_dialog()
-          end
-        },
-        {
-          text = _("Show/hide position bar"),
-          callback = function()
-            return viewer:toggle_footer()
-          end
-        }
-      },
+      score_tab,
       {
         icon = "appbar.filebrowser",
         text = _("File manager"),
@@ -431,25 +450,6 @@ do
     UIManager:setDirty(self, self.refresh_mode)
     return true
   end
-  _with_0.get_settings_icon = function(self)
-    if not (self.settings_icon) then
-      self.settings_icon = IconWidget:new({
-        icon = ICON_NAME,
-        width = Screen:scaleBySize(ICON_SIZE),
-        height = Screen:scaleBySize(ICON_SIZE)
-      })
-    end
-    return self.settings_icon
-  end
-  _with_0.icon_dimen = function(self)
-    local size = Screen:scaleBySize(ICON_SIZE)
-    return Geom:new({
-      x = self.w - size - ICON_MARGIN,
-      y = self.h - size - ICON_MARGIN,
-      w = size,
-      h = size
-    })
-  end
   _with_0.indicator_text = function(self)
     if self.measure_first and self.measure_total then
       return tostring(self.measure_first) .. " / " .. tostring(self.measure_total)
@@ -466,9 +466,8 @@ do
     end
     local face = Font:getFace("smallinfofont")
     local width = math.floor((RenderText:sizeUtf8Text(0, self.w, face, self:indicator_text(), true)).x)
-    local icon = self:icon_dimen()
-    local left = math.floor(x + width + 2 * ICON_MARGIN + 5)
-    local right = math.floor(x + icon.x - ICON_MARGIN)
+    local left = math.floor(x + width + 2 * FOOTER_MARGIN + 5)
+    local right = math.floor(x + self.w - FOOTER_MARGIN)
     local bar_w = right - left
     if bar_w < 8 then
       return nil
@@ -476,7 +475,7 @@ do
     local bar_h = max(2, Screen:scaleBySize(BAR_HEIGHT))
     return Geom:new({
       x = left,
-      y = math.floor(y + icon.y + icon.h / 2 - bar_h / 2),
+      y = math.floor(y + self.h - FOOTER_MARGIN - bar_h / 2),
       w = bar_w,
       h = bar_h
     })
@@ -485,13 +484,10 @@ do
     local face = Font:getFace("smallinfofont")
     local text = self:indicator_text()
     local width = math.floor((RenderText:sizeUtf8Text(0, self.w, face, text, true)).x)
-    local left = x + ICON_MARGIN
-    local top = y + self.h - face.size - ICON_MARGIN
+    local left = x + FOOTER_MARGIN
+    local top = y + self.h - face.size - FOOTER_MARGIN
     target:paintRect(left - 5, top - 3, width + 10, face.size + 8, Blitbuffer.COLOR_WHITE)
     RenderText:renderUtf8Text(target, left, top + face.size, face, text, true, false, Blitbuffer.COLOR_BLACK)
-    local icon = self:get_settings_icon()
-    local dimen = self:icon_dimen()
-    icon:paintTo(target, x + dimen.x, y + dimen.y)
     local rect = self:bar_dimen(x, y)
     if not (rect) then
       return 
@@ -511,13 +507,6 @@ do
     if fill_w > 0 then
       return target:paintRect(rect.x + 1, rect.y + 1, fill_w, rect.h - 2, Blitbuffer.COLOR_DARK_GRAY)
     end
-  end
-  _with_0.in_icon_zone = function(self, px, py)
-    local dimen = self:icon_dimen()
-    local half = dimen.w * ICON_TAP_FACTOR / 2
-    local cx = dimen.x + dimen.w / 2
-    local cy = dimen.y + dimen.h / 2
-    return math.abs(px - cx) <= half and math.abs(py - cy) <= half
   end
   _with_0.in_footer_zone = function(self, px, py)
     return py >= self.h - self:footer_height()
@@ -649,19 +638,14 @@ do
     if self.top_menu then
       self:close_top_menu()
     end
-    if self.size_dialog then
-      UIManager:close(self.size_dialog)
-      self.size_dialog = nil
+    if self.on_closed then
+      self:on_closed()
     end
     self.suspended = false
     self.needs_restore = false
     if self.buffer then
       self.buffer:free()
       self.buffer = nil
-    end
-    if self.settings_icon then
-      self.settings_icon:free()
-      self.settings_icon = nil
     end
     Score_engine.close()
     UIManager:setDirty(nil, "full")
@@ -675,10 +659,6 @@ do
     local pos = g.pos
     local px = pos.x or pos[1]
     local py = pos.y or pos[2]
-    if self.footer_visible and self.pages > 0 and self:in_icon_zone(px, py) then
-      self:show_size_dialog()
-      return true
-    end
     if py < TOP_STRIP then
       self:show_top_menu()
       return true
@@ -700,7 +680,18 @@ do
     end
     return self:turn(1)
   end
+  _with_0.menu_gesture = function(self, g)
+    if not (g and g.direction == "south" and g.start_pos) then
+      return false
+    end
+    local pos = g.start_pos
+    local y = pos.y or pos[2]
+    return y ~= nil and y < TOP_STRIP
+  end
   _with_0.onSwipe = function(self, _, g)
+    if self:menu_gesture(g) then
+      return self:show_top_menu()
+    end
     local _exp_0 = g.direction
     if "west" == _exp_0 then
       self:turn(1)
@@ -722,11 +713,13 @@ do
         return self:toggle_footer()
       end
     end
-    self:show_size_dialog()
     return true
   end
   _with_0.onScoreClose = function(self)
     return self:onClose()
+  end
+  _with_0.onScoreMenu = function(self)
+    return self:show_top_menu()
   end
   _with_0.onScorePrev = function(self)
     return self:turn(-1)

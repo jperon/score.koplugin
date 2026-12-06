@@ -30,6 +30,11 @@ EXTENSIONS = {
   gabc: true
 }
 
+-- The viewer registered its own Score tab and it is the target of the
+-- score-only menu entries. Cleared when the viewer closes, so a stale widget
+-- is never reused after the engine has stopped.
+active_viewer = nil
+
 is_supported = (path) ->
   return false unless path
   suffix = util.getFileNameSuffix(path)\lower!
@@ -67,7 +72,7 @@ Score = with WidgetContainer\extend
     -- second modal over it. ReaderUI:showReader broadcasts "ShowingReader" for
     -- the same purpose; auxiliary providers do not, so announce ours as well.
     UIManager\broadcastEvent Event\new "ShowingScore"
-    UIManager\show Viewer\new
+    viewer = Viewer\new
       path: path
       -- The menu's general tab is built from the UI that opened the viewer:
       -- FileManager and ReaderUI both register their main-menu widgets with
@@ -75,6 +80,16 @@ Score = with WidgetContainer\extend
       parent_ui: @ui
       -- Called once the score is really open, whatever way led here.
       on_opened: -> plugin\record_opened path
+      on_closed: -> plugin\unregister_viewer viewer
+    @register_viewer viewer
+    UIManager\show viewer
+
+  .get_active_viewer = => active_viewer
+
+  .register_viewer = (viewer) => active_viewer = viewer
+
+  .unregister_viewer = (viewer) =>
+    active_viewer = nil if active_viewer == viewer
 
   -- Same key and shape as the global choice of the "Open with…" dialog.
   .associate_type = (suffix) =>
@@ -132,19 +147,67 @@ Score = with WidgetContainer\extend
       modal: true
       timeout: 10
 
-  -- Shared with the viewer: no viewer open, so applying only stores the sizes.
-  .show_size_dialog = =>
-    Settings.show_dialog!
+  -- Every menu setting writes G_reader_settings, then tells an open viewer to
+  -- refresh. The viewer handles ScoreSettingsChanged itself; with no score
+  -- open the event simply reaches nobody and the value is ready next time.
+  .notify_settings = (reason) =>
+    UIManager\broadcastEvent Event\new "ScoreSettingsChanged", reason
+
+  .show_setting = (key) =>
+    plugin = @
+    Settings.show_size_spin key, (reason) -> plugin\notify_settings reason
+
+  .show_overlap_setting = =>
+    plugin = @
+    Settings.show_overlap_spin (reason) -> plugin\notify_settings reason
+
+  .reset_sizes = =>
+    plugin = @
+    Settings.reset_sizes (reason) -> plugin\notify_settings reason
+
+  .toggle_hide_empty = =>
+    Settings.save_hide_empty not Settings.get_hide_empty!
+    @notify_settings "layout"
+
+  .toggle_footer = =>
+    Settings.save_footer_visible not Settings.get_footer_visible!
+    @notify_settings "visual"
+
+  -- Score-only entries are disabled while no score is open. They act on the
+  -- same viewer the Score tab uses, without keeping a second copy of it.
+  .show_parts = =>
+    viewer = @get_active_viewer!
+    return unless viewer
+    Settings.show_parts_dialog
+      path: viewer.path
+      parts: viewer.parts
+      on_sizes: (sizes) -> viewer\set_part_sizes sizes
+
+  .rotate_score = =>
+    viewer = @get_active_viewer!
+    viewer\rotate_view! if viewer
 
   .addToMainMenu = (menu_items) =>
+    plugin = @
+    settings = Settings.menu_items (reason) -> plugin\notify_settings reason
+    table.insert settings, {
+      text: _("Part sizes…")
+      select_enabled_func: -> plugin\get_active_viewer! != nil
+      callback: -> @show_parts!
+    }
+    table.insert settings, {
+      text: _("Rotate 90°")
+      select_enabled_func: -> plugin\get_active_viewer! != nil
+      callback: -> @rotate_score!
+    }
     menu_items.score_viewer =
       text: @fullname
       sorting_hint: "more_tools"
       sub_item_table: {
         {text: _("Open a score file…"), callback: -> @choose_file!}
         {
-          text: _("Note and text size")
-          callback: -> @show_size_dialog!
+          text: _("Score settings")
+          sub_item_table: settings
         }
         {text: _("About / version"), callback: -> @about!}
       }

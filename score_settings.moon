@@ -1,32 +1,21 @@
--- Persistent note/text size percentages, per-file part sizes, the viewer's
--- rotation mode and the number of overlapping systems, stored in G_reader_settings.
+-- Persistent settings for the score viewer: note/text size percentages,
+-- per-file part sizes, rotation, overlapping systems, empty-stave hiding and
+-- the footer bar, stored in G_reader_settings.
 --
 -- Values are integers in percent of the scoretk default size. Note and text
 -- sizes have their own bounds; the note percentage is also multiplied by
 -- BASE_NOTE_SCALE before reaching the engine. Part sizes are saved per score
 -- path (a part index means nothing in another file).
+--
+-- The menu items are shared by the plugin's KOReader entry and by the viewer's
+-- own top menu. They use KOReader widgets (SpinWidget for numbers, checked_func
+-- for checkboxes) instead of a private settings dialog.
 
-Blitbuffer = require "ffi/blitbuffer"
-ButtonTable = require "ui/widget/buttontable"
-CenterContainer = require "ui/widget/container/centercontainer"
 Device = require "device"
-FocusManager = require "ui/widget/focusmanager"
-Font = require "ui/font"
-FrameContainer = require "ui/widget/container/framecontainer"
-Geom = require "ui/geometry"
-GestureRange = require "ui/gesturerange"
-HorizontalGroup = require "ui/widget/horizontalgroup"
 Menu = require "ui/widget/menu"
-MovableContainer = require "ui/widget/container/movablecontainer"
-NumberPickerWidget = require "ui/widget/numberpickerwidget"
-Size = require "ui/size"
 SpinWidget = require "ui/widget/spinwidget"
-TextWidget = require "ui/widget/textwidget"
-TitleBar = require "ui/widget/titlebar"
 UIManager = require "ui/uimanager"
-VerticalGroup = require "ui/widget/verticalgroup"
-WidgetContainer = require "ui/widget/container/widgetcontainer"
-_ = require "gettext"
+T = require "gettext"
 
 Screen = Device.screen
 
@@ -36,6 +25,7 @@ PARTS_KEY = "score_part_sizes"
 ROTATION_KEY = "score_rotation"
 OVERLAP_KEY = "score_overlap"
 FOOTER_KEY = "score_footer_visible"
+HIDE_EMPTY_KEY = "score_hide_empty"
 -- 100 % of the note setting means 0.7 on the engine side: the printed note
 -- size is too large on an e-reader.
 BASE_NOTE_SCALE = 0.7
@@ -127,8 +117,8 @@ save_overlap = (value) ->
   G_reader_settings\flush!
   value
 
--- Footer bar, location indicator and settings icon are shown together. An
--- unset key means visible; only an explicit false hides them.
+-- Footer bar and location indicator. An unset key means visible; only an
+-- explicit false hides them.
 get_footer_visible = ->
   G_reader_settings\readSetting(FOOTER_KEY) ~= false
 
@@ -138,253 +128,22 @@ save_footer_visible = (visible) ->
   G_reader_settings\flush!
   value
 
-local ^  -- forward declare M for the dialogs below
+-- Hide empty staves: the protocol default is off, so only an explicit true
+-- turns it on. Persisted like the other viewer settings.
+get_hide_empty = ->
+  G_reader_settings\readSetting(HIDE_EMPTY_KEY) == true
 
--- Same layout as KOReader's DoubleSpinWidget, but with two extra actions:
--- "Rotate 90°" and, when a score is open, "Part sizes…". The double spin
--- widget only offers a single extra_text/extra_callback button.
-SettingsDialog = with FocusManager\extend
-  modal: true
+save_hide_empty = (hide) ->
+  value = hide == true
+  G_reader_settings\saveSetting HIDE_EMPTY_KEY, value
+  G_reader_settings\flush!
+  value
 
-  .init = =>
-    @title_face = Font\getFace "x_smalltfont"
-    if Device\hasKeys!
-      @key_events.Close = {{Device.input.group.Back}}
-    @build!
-
-  -- Rebuilds the whole layout: the dialog also follows a rotation, since the
-  -- screen dimensions are read again here. A moved dialog keeps its offset.
-  .build = (left_value, right_value) =>
-    @screen_width = Screen\getWidth!
-    @screen_height = Screen\getHeight!
-    @width = math.floor math.min(@screen_width, @screen_height) * 0.8
-    prev_offset, prev_alpha = nil, nil
-    if @movable
-      prev_offset = @movable\getMovedOffset!
-      prev_alpha = @movable.alpha
-    @layout = {}
-
-    left = NumberPickerWidget\new
-      show_parent: @
-      value: left_value or @left_value
-      value_min: @left_min
-      value_max: @left_max
-      value_step: @left_step
-      value_hold_step: @left_hold_step
-      precision: "%1d"
-      unit: @unit
-    right = NumberPickerWidget\new
-      show_parent: @
-      value: right_value or @right_value
-      value_min: @right_min
-      value_max: @right_max
-      value_step: @right_step
-      value_hold_step: @right_hold_step
-      precision: "%1d"
-      unit: @unit
-    @left_widget = left
-    @right_widget = right
-    left.picker_updated_callback = (value) -> @build value, right\getValue!
-    right.picker_updated_callback = (value) -> @build left\getValue!, value
-    @mergeLayoutInHorizontal left
-    @mergeLayoutInHorizontal right
-
-    labels_width = math.floor 0.95 * @width / 2
-    left_group = VerticalGroup\new {
-      align: "center"
-      TextWidget\new {
-        text: @left_text
-        face: @title_face
-        max_width: labels_width
-      }
-      left
-    }
-    right_group = VerticalGroup\new {
-      align: "center"
-      TextWidget\new {
-        text: @right_text
-        face: @title_face
-        max_width: labels_width
-      }
-      right
-    }
-    pickers = HorizontalGroup\new {
-      align: "center"
-      CenterContainer\new {
-        dimen: Geom\new w: @width / 2, h: left_group\getSize!.h
-        left_group
-      }
-      CenterContainer\new {
-        dimen: Geom\new w: @width / 2, h: right_group\getSize!.h
-        right_group
-      }
-    }
-
-    buttons = {}
-    if @left_default and @right_default
-      table.insert buttons, {
-        {
-          text: @default_text or _("Reset")
-          callback: -> @reset_values!
-        }
-      }
-    if @part_ctx and @part_ctx.parts and #@part_ctx.parts > 0
-      table.insert buttons, {
-        {
-          text: _("Part sizes…")
-          callback: -> M.show_parts_dialog @part_ctx
-        }
-      }
-    if @on_rotate
-      table.insert buttons, {
-        {
-          text: _("Rotate 90°")
-          callback: -> @rotate!
-        }
-      }
-    table.insert buttons, {
-      {
-        text: string.format(_("Overlap: %d"), @overlap_value or OVERLAP_DEFAULT)
-        callback: -> @show_overlap!
-      }
-    }
-    table.insert buttons, {
-      {
-        text: @cancel_text
-        callback: -> @onClose!
-      }
-      {
-        text: @ok_text
-        callback: -> @apply!
-      }
-    }
-    button_table = ButtonTable\new {
-      width: @width - 2 * Size.padding.default
-      buttons: buttons
-      zero_sep: true
-      show_parent: @
-    }
-    @button_table = button_table
-    @mergeLayoutInVertical button_table
-
-    title_bar = TitleBar\new {
-      width: @width
-      align: "left"
-      with_bottom_line: true
-      title: @title_text
-      title_shrink_font_to_fit: true
-      show_parent: @
-    }
-
-    widget_frame = FrameContainer\new {
-      radius: Size.radius.window
-      padding: 0
-      margin: 0
-      background: Blitbuffer.COLOR_WHITE
-      VerticalGroup\new {
-        align: "left"
-        title_bar
-        CenterContainer\new {
-          dimen: Geom\new w: @width, h: pickers\getSize!.h + 4 * Size.padding.large
-          pickers
-        }
-        CenterContainer\new {
-          dimen: Geom\new w: @width, h: button_table\getSize!.h
-          button_table
-        }
-      }
-    }
-    @widget_frame = widget_frame
-    @movable = MovableContainer\new {
-      alpha: prev_alpha
-      widget_frame
-    }
-    @movable\setMovedOffset prev_offset if prev_offset
-    @[1] = WidgetContainer\new {
-      align: "center"
-      dimen: Geom\new x: 0, y: 0, w: @screen_width, h: @screen_height
-      @movable
-    }
-
-    if Device\isTouchDevice!
-      @ges_events.TapClose = {
-        GestureRange\new
-          ges: "tap"
-          range: Geom\new x: 0, y: 0, w: @screen_width, h: @screen_height
-      }
-    @refocusWidget!
-    UIManager\setDirty @, ->
-      "ui", widget_frame.dimen
-
-  .onTapClose = (_, ges) =>
-    @onClose! if ges.pos\notIntersectWith @widget_frame.dimen
-    true
-
-  .hasMoved = =>
-    offset = @movable\getMovedOffset!
-    offset.x ~= 0 or offset.y ~= 0
-
-  .onCloseWidget = =>
-    if @overlap_dialog
-      UIManager\close @overlap_dialog
-      @overlap_dialog = nil
-    UIManager\setDirty nil, ->
-      "ui", @widget_frame.dimen
-
-  .onShow = =>
-    UIManager\setDirty @, ->
-      "ui", @widget_frame.dimen
-    true
-
-  .onClose = =>
-    UIManager\close @
-    @close_callback! if @close_callback
-    true
-
-  -- Apply keeps the dialog open (like the stock widget's keep_shown_on_apply).
-  .apply = =>
-    @left_value = @left_widget\getValue!
-    @right_value = @right_widget\getValue!
-    -- Plain callback: pass exactly (left, right), never the dialog as self.
-    cb = @callback
-    cb @left_value, @right_value if cb
-    @build @left_value, @right_value
-
-  .reset_values = => @build @left_default, @right_default
-
-  -- The viewer rotates, re-engraves and reuses the current spin values.
-  .rotate = =>
-    @on_rotate!
-    @build @left_widget\getValue!, @right_widget\getValue!
-
-  -- Overlap is a separate modal SpinWidget: Apply saves it, asks the viewer
-  -- to reopen the score and refreshes the button label here.
-  .show_overlap = =>
-    settings = @
-    dialog = SpinWidget\new
-      modal: true
-      title_text: _("Overlapping systems")
-      value: @overlap_value or OVERLAP_DEFAULT
-      value_min: OVERLAP_MIN
-      value_max: OVERLAP_MAX
-      value_step: OVERLAP_STEP
-      value_hold_step: OVERLAP_STEP
-      default_value: OVERLAP_DEFAULT
-      ok_text: _("Apply")
-      cancel_text: _("Close")
-      ok_always_enabled: true
-      callback: (spin) ->
-        settings.overlap_value = M.save_overlap spin.value
-        cb = settings.on_overlap
-        cb settings.overlap_value if cb
-        settings\build settings.left_widget\getValue!, settings.right_widget\getValue!
-      close_callback: -> @overlap_dialog = nil
-    @overlap_dialog = dialog
-    UIManager\show dialog
-    dialog
+local ^  -- forward declare M for the callbacks below
 
 M = {
-  :NOTE_KEY, :TEXT_KEY, :PARTS_KEY, :ROTATION_KEY, :OVERLAP_KEY, :FOOTER_KEY, :BASE_NOTE_SCALE, :STEP, :DEFAULT
+  :NOTE_KEY, :TEXT_KEY, :PARTS_KEY, :ROTATION_KEY, :OVERLAP_KEY, :FOOTER_KEY, :HIDE_EMPTY_KEY
+  :BASE_NOTE_SCALE, :STEP, :DEFAULT
   :MIN_NOTE, :MAX_NOTE, :MIN_TEXT, :MAX_TEXT
   :PART_MIN, :PART_MAX, :PART_STEP
   :OVERLAP_MIN, :OVERLAP_MAX, :OVERLAP_STEP, :OVERLAP_DEFAULT
@@ -413,9 +172,13 @@ M = {
   get_footer_visible: get_footer_visible
   save_footer_visible: save_footer_visible
 
+  get_hide_empty: get_hide_empty
+  save_hide_empty: save_hide_empty
+
   save: (key, value) ->
     value = clamp key, value
     G_reader_settings\saveSetting key, value
+    G_reader_settings\flush!
     value
 
   note_factor: -> M.get_note! / 100 * BASE_NOTE_SCALE
@@ -451,6 +214,7 @@ M = {
     else
       all[path] = nil
     G_reader_settings\saveSetting PARTS_KEY, all
+    G_reader_settings\flush!
     percent
 
   -- One part size as a modal SpinWidget. Apply stores it, hands the new sizes
@@ -468,8 +232,8 @@ M = {
       value_hold_step: PART_STEP
       default_value: DEFAULT
       unit: "%"
-      ok_text: _("Apply")
-      cancel_text: _("Close")
+      ok_text: T("Apply")
+      cancel_text: T("Close")
       ok_always_enabled: true
       callback: (spin) ->
         M.save_part_size ctx.path, part.index, spin.value
@@ -497,7 +261,7 @@ M = {
             M.show_part_dialog ctx, part, -> M.show_parts_dialog ctx
         }
       table.insert items, {
-        text: _("Reset all")
+        text: T("Reset all")
         callback: ->
           for part in *parts
             M.save_part_size ctx.path, part.index, DEFAULT
@@ -509,55 +273,94 @@ M = {
 
     menu = Menu\new
       modal: true
-      title: _("Part sizes")
+      title: T("Part sizes")
       item_table: build_items!
     UIManager\show menu
     menu
 
-  -- One dialog for note and text sizes, shared by the viewer (settings icon,
-  -- long press) and the menu. Values are saved on Apply; `on_apply` then gets
-  -- the clamped values, `on_close` runs when the dialog is dismissed.
-  -- `part_ctx` (optional) adds the "Part sizes…" button; it is nil from the
-  -- menu, where no score is open. `rotate_ctx` (optional) adds "Rotate 90°".
-  -- `overlap_ctx` (optional) asks the viewer to reopen on overlap changes.
-  show_dialog: (on_apply, on_close, part_ctx, rotate_ctx, overlap_ctx) ->
-    opts = {
-      -- The viewer is a full-screen modal window: a non-modal dialog would be
-      -- stacked below it, never painted and never reached by a tap.
+  -- A percentage setting as a SpinWidget, used straight from the menu. `save`
+  -- already flushes; `on_change` gets "layout" so an open score is re-engraved.
+  show_size_spin: (key, on_change) ->
+    title = if key == NOTE_KEY then T("Note size") else T("Text size")
+    dialog = SpinWidget\new
       modal: true
-      title_text: _("Note and text size")
-      left_text: _("Notes")
-      right_text: _("Text")
-      left_value: M.get NOTE_KEY
-      right_value: M.get TEXT_KEY
-      left_min: MIN_NOTE
-      left_max: MAX_NOTE
-      right_min: MIN_TEXT
-      right_max: MAX_TEXT
-      left_step: STEP
-      right_step: STEP
-      left_hold_step: STEP
-      right_hold_step: STEP
-      left_default: DEFAULT
-      right_default: DEFAULT
-      default_text: _("Reset")
+      title_text: title
+      value: M.get key
+      value_min: M.min_for key
+      value_max: M.max_for key
+      value_step: STEP
+      value_hold_step: STEP
+      default_value: DEFAULT
       unit: "%"
-      cancel_text: _("Close")
-      ok_text: _("Apply")
-      close_callback: on_close
-      part_ctx: part_ctx
-      on_rotate: rotate_ctx and rotate_ctx.on_rotate
-      overlap_value: M.get_overlap!
-      on_overlap: overlap_ctx and overlap_ctx.on_overlap
-      callback: (note, text) ->
-        note = M.save NOTE_KEY, note
-        text = M.save TEXT_KEY, text
-        on_apply note, text if on_apply
-    }
-
-    dialog = SettingsDialog\new opts
+      ok_text: T("Apply")
+      cancel_text: T("Close")
+      ok_always_enabled: true
+      callback: (spin) ->
+        M.save key, spin.value
+        on_change "layout" if on_change
     UIManager\show dialog
     dialog
+
+  reset_sizes: (on_change) ->
+    M.save NOTE_KEY, DEFAULT
+    M.save TEXT_KEY, DEFAULT
+    on_change "layout" if on_change
+
+  show_overlap_spin: (on_change) ->
+    dialog = SpinWidget\new
+      modal: true
+      title_text: T("Overlapping systems")
+      value: M.get_overlap!
+      value_min: OVERLAP_MIN
+      value_max: OVERLAP_MAX
+      value_step: OVERLAP_STEP
+      value_hold_step: OVERLAP_STEP
+      default_value: OVERLAP_DEFAULT
+      ok_text: T("Apply")
+      cancel_text: T("Close")
+      ok_always_enabled: true
+      callback: (spin) ->
+        M.save_overlap spin.value
+        on_change "layout" if on_change
+    UIManager\show dialog
+    dialog
+
+  -- Shared menu items for the plugin's main-menu entry and the viewer's Score
+  -- tab. `on_change(reason)` is "layout" when the engraved page must be
+  -- rebuilt, "visual" for the footer only.
+  menu_items: (on_change) ->
+    {
+      {
+        text: T("Note size…")
+        callback: -> M.show_size_spin NOTE_KEY, on_change
+      }
+      {
+        text: T("Text size…")
+        callback: -> M.show_size_spin TEXT_KEY, on_change
+      }
+      {
+        text: T("Reset sizes")
+        callback: -> M.reset_sizes on_change
+      }
+      {
+        text: T("Overlapping systems…")
+        callback: -> M.show_overlap_spin on_change
+      }
+      {
+        text: T("Hide empty staves")
+        checked_func: -> M.get_hide_empty!
+        callback: ->
+          M.save_hide_empty not M.get_hide_empty!
+          on_change "layout" if on_change
+      }
+      {
+        text: T("Show position bar")
+        checked_func: -> M.get_footer_visible!
+        callback: ->
+          M.save_footer_visible not M.get_footer_visible!
+          on_change "visual" if on_change
+      }
+    }
 }
 
 return M
