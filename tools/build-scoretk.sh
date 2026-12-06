@@ -2,13 +2,14 @@
 # Build the engraving backends from the scoretk submodule into this plugin.
 #
 # Usage:
-#   tools/build-scoretk.sh kobo|linux|linux-<arch>|android|all
+#   tools/build-scoretk.sh kobo|linux|linux-<arch>|android|android-<abi>|all
 #
-# kobo        -> bin/linux-armv7/scoretk-engrave-serve (current Kobo only)
-# linux       -> bin/linux-<arch>/scoretk-engrave-serve for the four arches
-# linux-<arch>-> one of armv7, aarch64, i686, x86_64 (handy to check a script)
-# android     -> lib/<abi>/libscoretk_ffi.so for the four Android ABIs
-# all         -> both full Linux and Android builds
+# kobo         -> bin/linux-armv7/scoretk-engrave-serve (current Kobo only)
+# linux        -> bin/linux-<arch>/scoretk-engrave-serve for the four arches
+# linux-<arch> -> one of armv7, aarch64, i686, x86_64 (handy to check a script)
+# android      -> lib/<abi>/libscoretk_ffi.so for the four Android ABIs
+# android-<abi>-> one of arm64-v8a, armeabi-v7a, x86, x86_64
+# all          -> both full Linux and Android builds
 #
 # The plugin selects bin/linux-<arch>/ at runtime from `uname -m`, and
 # lib/<abi>/ from android.abi (then uname -m, then LuaJIT's arch).
@@ -25,8 +26,9 @@ MODE=${1:-}
 case "$MODE" in
     kobo|linux|android|all) ;;
     linux-armv7|linux-aarch64|linux-i686|linux-x86_64) ;;
+    android-arm64-v8a|android-armeabi-v7a|android-x86|android-x86_64) ;;
     *)
-        echo "Usage: $0 kobo|linux|linux-<arch>|android|all" >&2
+        echo "Usage: $0 kobo|linux|linux-<arch>|android|android-<abi>|all" >&2
         exit 2
         ;;
 esac
@@ -76,6 +78,54 @@ build_linux() {
     done
 }
 
+# For a single ABI the submodule script has no filter, so drive the same cargo
+# profile/target/linker it uses directly. Everything still runs through
+# `nix develop .#android` and at the lowest CPU and I/O priority.
+android_target() {
+    case "$1" in
+        arm64-v8a)    echo aarch64-linux-android ;;
+        armeabi-v7a)  echo armv7-linux-androideabi ;;
+        x86)          echo i686-linux-android ;;
+        x86_64)       echo x86_64-linux-android ;;
+        *) echo "unknown Android ABI: $1" >&2; exit 2 ;;
+    esac
+}
+
+android_linker() {
+    case "$1" in
+        arm64-v8a)    echo aarch64-linux-android21-clang ;;
+        armeabi-v7a)  echo armv7a-linux-androideabi21-clang ;;
+        x86)          echo i686-linux-android21-clang ;;
+        x86_64)       echo x86_64-linux-android21-clang ;;
+        *) echo "unknown Android ABI: $1" >&2; exit 2 ;;
+    esac
+}
+
+build_android_abi() {
+    local abi="$1" target linker lib dest
+    target=$(android_target "$abi")
+    linker=$(android_linker "$abi")
+    echo "== building Android FFI library for $abi ($target)"
+    (cd "$SCORETK" && run_low_priority nix develop .#android -c bash -c '
+set -euo pipefail
+abi=$1 target=$2 linker=$3
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" RUSTUP_AUTO_INSTALL=0
+ndk="${ANDROID_NDK_HOME:?}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+env_key="CARGO_TARGET_$(printf "%s" "$target" | tr "a-z-" "A-Z_")_LINKER"
+export "$env_key=$ndk/$linker"
+cargo build --profile android -p scoretk-ffi --target "$target"
+built="target/$target/android/libscoretk_ffi.so"
+[ -f "$built" ] || { echo "library not found: $built" >&2; exit 1; }
+' bash "$abi" "$target" "$linker")
+    lib="$SCORETK/target/$target/android/libscoretk_ffi.so"
+    [ -f "$lib" ] || { echo "library not found: $lib" >&2; exit 1; }
+    dest="$SCRIPT_DIR/lib/$abi/libscoretk_ffi.so"
+    mkdir -p "$(dirname "$dest")"
+    cp -f "$lib" "$dest"
+    echo "== installed $dest"
+    file "$dest"
+}
+
 build_android() {
     echo "== building Android FFI libraries for four ABIs"
     (cd "$SCORETK" && run_low_priority scripts/build-ffi-android.sh)
@@ -96,5 +146,6 @@ case "$MODE" in
     linux) build_linux ;;
     linux-*) build_linux_arch "${MODE#linux-}" ;;
     android) build_android ;;
+    android-*) build_android_abi "${MODE#android-}" ;;
     all) build_linux; build_android ;;
 esac
