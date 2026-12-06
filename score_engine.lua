@@ -496,6 +496,160 @@ parse_reply = function(line)
   end
   return nil, "unexpected reply: " .. tostring(line)
 end
+local quoted_field
+quoted_field = function(text, key)
+  local prefix = key .. '="'
+  local pos = text:find(prefix, 1, true)
+  if not (pos) then
+    return nil
+  end
+  local i = pos + #prefix
+  local chars = { }
+  while i <= #text do
+    local _continue_0 = false
+    repeat
+      local ch = text:sub(i, i)
+      if ch == "\\" then
+        local following = text:sub(i + 1, i + 1)
+        if following == '"' then
+          chars[#chars + 1] = '"'
+          i = i + 2
+          _continue_0 = true
+          break
+        end
+        chars[#chars + 1] = ch
+        i = i + 1
+        _continue_0 = true
+        break
+      end
+      if ch == '"' then
+        break
+      end
+      chars[#chars + 1] = ch
+      i = i + 1
+      _continue_0 = true
+    until true
+    if not _continue_0 then
+      break
+    end
+  end
+  return table.concat(chars)
+end
+local parse_score_line
+parse_score_line = function(line)
+  local index_text, marker, rest = line:match("^%s*(%d+)%s+([* ])%s+(.-)%s*$")
+  if not (index_text) then
+    return nil
+  end
+  local index = tonumber(index_text)
+  local flags = rest:match("flags=(%S+)")
+  local midi_only = false
+  if flags then
+    for flag in flags:gmatch("[^,]+") do
+      if flag == "midi-only" then
+        midi_only = true
+      end
+    end
+  end
+  local title = quoted_field(rest, "title")
+  local piece = quoted_field(rest, "piece")
+  local suffix = quoted_field(rest, "suffix")
+  local book = rest:match("book=(%S+)")
+  local staves = tonumber(rest:match("staves=(%d+)"))
+  local elements = tonumber(rest:match("elements=(%d+)"))
+  local groups = rest:match("groups=(%S*)")
+  local name = nil
+  local _list_1 = {
+    title,
+    piece,
+    suffix
+  }
+  for _index_0 = 1, #_list_1 do
+    local candidate = _list_1[_index_0]
+    if candidate and candidate ~= "" then
+      name = candidate
+      break
+    end
+  end
+  if not (name) then
+    name = "Score " .. tostring(index + 1)
+  end
+  local details = { }
+  if book and book ~= "-" then
+    table.insert(details, "book " .. tostring(book))
+  end
+  if staves then
+    table.insert(details, tostring(staves) .. " staves")
+  end
+  if marker == "*" then
+    table.insert(details, "★ recommended")
+  end
+  local label = tostring(index + 1) .. ". " .. tostring(name)
+  if #details > 0 then
+    label = label .. " — " .. table.concat(details, ", ")
+  end
+  return {
+    index = index,
+    label = label,
+    midi_only = midi_only,
+    recommended = marker == "*",
+    staves = staves,
+    elements = elements,
+    groups = groups,
+    book = book,
+    title = title,
+    piece = piece,
+    suffix = suffix
+  }
+end
+local scores
+scores = function(path)
+  local ok, err = start()
+  if not (ok) then
+    return nil, err
+  end
+  ok, err = write_all(write_fd, "scores " .. tostring(path) .. "\n")
+  if not (ok) then
+    kill_and_reap()
+    return nil, err
+  end
+  local deadline = now_ms() + VERSION_TIMEOUT
+  local line
+  line, err = read_line(deadline)
+  if not (line) then
+    kill_and_reap()
+    return nil, err
+  end
+  local payload
+  payload, err = parse_reply(line)
+  if not (payload) then
+    return nil, err
+  end
+  local count = tonumber(payload:match("^%s*(%d+)%s*$"))
+  if not (count) then
+    return nil, "unexpected scores reply: " .. tostring(payload)
+  end
+  local candidates = { }
+  local bad = nil
+  for _ = 1, count do
+    local row
+    row, err = read_line(deadline)
+    if not (row) then
+      kill_and_reap()
+      return nil, err
+    end
+    local candidate = parse_score_line(row)
+    if candidate then
+      table.insert(candidates, candidate)
+    else
+      bad = "unexpected score line: " .. tostring(row)
+    end
+  end
+  if bad then
+    return nil, bad
+  end
+  return candidates
+end
 local request
 request = function(command, timeout)
   local ok, err = start()
@@ -520,6 +674,7 @@ local text_scale = 1.0
 local part_sizes = { }
 local overlap = 0
 local hide_empty = false
+local ly_score = nil
 local log_warning
 log_warning = function(message)
   local ok, logger = pcall(require, "logger")
@@ -564,6 +719,26 @@ set_sizes = function()
   end
   return true
 end
+local replay_settings
+replay_settings = function()
+  local ok, err = set_sizes()
+  if not (ok) then
+    return nil, err
+  end
+  ok, err = request("set overlap " .. tostring(overlap), VERSION_TIMEOUT)
+  if not (ok) then
+    return nil, err
+  end
+  ok, err = request("set hide-empty " .. tostring(hide_empty and 'on' or 'off'), VERSION_TIMEOUT)
+  if not (ok) then
+    return nil, err
+  end
+  ok, err = request("set ly-score " .. tostring(ly_score and (tostring(ly_score)) or 'auto'), VERSION_TIMEOUT)
+  if not (ok) then
+    return nil, err
+  end
+  return true
+end
 local apply_overlap
 apply_overlap = function()
   local ok, err = request("set overlap " .. tostring(overlap), VERSION_TIMEOUT)
@@ -571,15 +746,7 @@ apply_overlap = function()
     return true
   end
   if down then
-    ok, err = set_sizes()
-    if not (ok) then
-      return nil, err
-    end
-    ok, err = request("set overlap " .. tostring(overlap), VERSION_TIMEOUT)
-    if not (ok) then
-      return nil, err
-    end
-    return true
+    return replay_settings()
   end
   log_warning("set overlap ignored: " .. tostring(err))
   return true
@@ -592,21 +759,22 @@ apply_hide_empty = function()
     return true
   end
   if down then
-    ok, err = set_sizes()
-    if not (ok) then
-      return nil, err
-    end
-    ok, err = apply_overlap()
-    if not (ok) then
-      return nil, err
-    end
-    ok, err = request("set hide-empty " .. tostring(value), VERSION_TIMEOUT)
-    if not (ok) then
-      return nil, err
-    end
-    return true
+    return replay_settings()
   end
   log_warning("set hide-empty ignored: " .. tostring(err))
+  return true
+end
+local apply_ly_score
+apply_ly_score = function()
+  local value = ly_score and (tostring(ly_score)) or "auto"
+  local ok, err = request("set ly-score " .. tostring(value), VERSION_TIMEOUT)
+  if ok then
+    return true
+  end
+  if down then
+    return replay_settings()
+  end
+  log_warning("set ly-score ignored: " .. tostring(err))
   return true
 end
 local page_once
@@ -713,6 +881,20 @@ M = {
   end,
   hide_empty = function()
     return hide_empty
+  end,
+  scores = function(path)
+    return scores(path)
+  end,
+  set_ly_score = function(index)
+    index = tonumber(index)
+    ly_score = index and math.floor(index or nil)
+    if ly_score and ly_score < 0 then
+      ly_score = nil
+    end
+    return true
+  end,
+  ly_score = function()
+    return ly_score
   end,
   set_part_sizes = function(sizes)
     part_sizes = { }
@@ -861,6 +1043,10 @@ M = {
       return nil, err
     end
     ok, err = apply_hide_empty()
+    if not (ok) then
+      return nil, err
+    end
+    ok, err = apply_ly_score()
     if not (ok) then
       return nil, err
     end
