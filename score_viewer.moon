@@ -106,16 +106,19 @@ Viewer = with InputContainer\extend
     Score_engine.set_overlap @overlap
     Score_engine.set_hide_empty @hide_empty
 
-    -- A LilyPond file may hold several engravable `\score`s. Probe them
-    -- before the first open so the chosen candidate can be sent first; an
-    -- engine without `scores` simply offers no choice.
+    -- A LilyPond file may hold several engravable `\score`s. Ask only when
+    -- this file has no remembered choice (or a stale one); an already saved
+    -- candidate opens straight away, and the menu remains the way to change
+    -- it. An engine without `scores` simply offers no choice.
     @probe_score_choice!
-    if @has_score_choice!
+    @ly_choice_pending = false
+    if @has_score_choice! and not @ly_score_saved
       @ly_choice_pending = true
       Score_engine.set_ly_score @ly_score
       @show_score_dialog!
     else
-      Score_engine.set_ly_score nil
+      -- Files without a real choice keep `auto`, as before.
+      Score_engine.set_ly_score @has_score_choice! and @ly_score or nil
       @open_current!
 
     @refresh_mode = Device\hasKaleidoWfm! and "partial" or "ui"
@@ -150,6 +153,8 @@ Viewer = with InputContainer\extend
     @ly_candidates = {}
     @score_choices = {}
     @ly_score = nil
+    @ly_recommended = nil
+    @ly_score_saved = false
     return 0 unless Settings.is_lily_path @path
     candidates, err = Score_engine.scores @path
     return 0 unless candidates
@@ -159,10 +164,12 @@ Viewer = with InputContainer\extend
     for candidate in *@score_choices
       recommended = candidate.index if candidate.recommended
     recommended = @score_choices[1].index if not recommended and #@score_choices > 0
+    @ly_recommended = recommended
     saved = Settings.get_ly_score @path
     still_there = false
     for candidate in *@score_choices
       still_there = true if candidate.index == saved
+    @ly_score_saved = still_there
     @ly_score = still_there and saved or recommended
     #@score_choices
 
@@ -191,9 +198,10 @@ Viewer = with InputContainer\extend
       candidates: @score_choices
       selected: @ly_score
       on_choice: (index) -> @apply_score_choice index
+      on_cancel: -> @cancel_score_choice!
     true
 
-  -- Apply (or keep, on Cancel) the choice. The engine setting is replayed by
+  -- Apply the chosen candidate. The engine setting is replayed by
   -- every open, including after a suspend or a crash, so no more work is
   -- needed here than storing it and reopening when a score was already shown.
   .apply_score_choice = (index) =>
@@ -212,6 +220,19 @@ Viewer = with InputContainer\extend
     else
       @page = 0
       @reopen!
+    true
+
+  -- Cancel is not a choice: on the first open the score still has to be
+  -- shown, but the recommendation is engraved without being saved, so the
+  -- dialog comes back next time. From the menu there is nothing to do: the
+  -- remembered choice and the engraved page are left as they were.
+  .cancel_score_choice = =>
+    return false if @closed
+    if @ly_choice_pending
+      @ly_choice_pending = false
+      @ly_score = @ly_recommended
+      Score_engine.set_ly_score @ly_score
+      @open_current!
     true
 
   -- The engine allocates a width × H page buffer; the previous one is freed

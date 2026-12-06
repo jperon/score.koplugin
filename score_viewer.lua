@@ -105,12 +105,13 @@ do
     Score_engine.set_overlap(self.overlap)
     Score_engine.set_hide_empty(self.hide_empty)
     self:probe_score_choice()
-    if self:has_score_choice() then
+    self.ly_choice_pending = false
+    if self:has_score_choice() and not self.ly_score_saved then
       self.ly_choice_pending = true
       Score_engine.set_ly_score(self.ly_score)
       self:show_score_dialog()
     else
-      Score_engine.set_ly_score(nil)
+      Score_engine.set_ly_score(self:has_score_choice() and self.ly_score or nil)
       self:open_current()
     end
     self.refresh_mode = Device:hasKaleidoWfm() and "partial" or "ui"
@@ -186,6 +187,8 @@ do
     self.ly_candidates = { }
     self.score_choices = { }
     self.ly_score = nil
+    self.ly_recommended = nil
+    self.ly_score_saved = false
     if not (Settings.is_lily_path(self.path)) then
       return 0
     end
@@ -206,6 +209,7 @@ do
     if not recommended and #self.score_choices > 0 then
       recommended = self.score_choices[1].index
     end
+    self.ly_recommended = recommended
     local saved = Settings.get_ly_score(self.path)
     local still_there = false
     local _list_1 = self.score_choices
@@ -215,6 +219,7 @@ do
         still_there = true
       end
     end
+    self.ly_score_saved = still_there
     self.ly_score = still_there and saved or recommended
     return #self.score_choices
   end
@@ -245,6 +250,9 @@ do
       selected = self.ly_score,
       on_choice = function(index)
         return self:apply_score_choice(index)
+      end,
+      on_cancel = function()
+        return self:cancel_score_choice()
       end
     })
     return true
@@ -274,6 +282,18 @@ do
     else
       self.page = 0
       self:reopen()
+    end
+    return true
+  end
+  _with_0.cancel_score_choice = function(self)
+    if self.closed then
+      return false
+    end
+    if self.ly_choice_pending then
+      self.ly_choice_pending = false
+      self.ly_score = self.ly_recommended
+      Score_engine.set_ly_score(self.ly_score)
+      self:open_current()
     end
     return true
   end

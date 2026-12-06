@@ -298,6 +298,99 @@ for _, path in ipairs({ "samples/one.ly", "samples/none.ly", "samples/score.abc"
 end
 print("OK: no dialog for one candidate, an old engine or a non-LilyPond file")
 
+-- First open: a remembered candidate goes straight to engraving; only a
+-- missing or stale one asks. Cancel engraves the recommendation without
+-- saving it, so the question comes back next time the file is opened.
+Settings.save_ly_score("samples/choice.ly", 2)
+local remembered = make_viewer("samples/choice.ly")
+local dialogs = #shown
+reset_log()
+remembered:init()
+assert(#shown == dialogs, "a remembered score still opened the dialog")
+assert(not remembered.ly_choice_pending and remembered.ly_score == 2,
+    "the remembered score was not used for the first open")
+assert(opens_preceded_by(read_log(), "set ly-score 2") == 1,
+    "first open did not engrave the remembered score")
+assert(remembered.pages == 1 and remembered.buffer ~= nil,
+    "the remembered score was not rendered")
+print("OK: a remembered score opens without a dialog")
+
+-- A stale index (not among the engravable candidates) asks again, with the
+-- recommendation preselected. Cancel opens it without memorising anything.
+Settings.save_ly_score("samples/choice.ly", 7)
+local stale = make_viewer("samples/choice.ly")
+dialogs = #shown
+reset_log()
+stale:init()
+assert(#shown == dialogs + 1 and stale.ly_choice_pending,
+    "a stale score choice did not open the dialog")
+assert(not read_log():find("open ", 1, true), "first open was not deferred")
+local radio = shown[#shown]
+assert(radio.radio_buttons[1][1].checked == true
+    and radio.radio_buttons[2][1].checked == false,
+    "the recommendation was not preselected after a stale choice")
+radio.cancel_callback()
+assert(not stale.ly_choice_pending and stale.ly_score == 0,
+    "Cancel did not open the recommendation")
+assert(opens_preceded_by(read_log(), "set ly-score 0") == 1,
+    "Cancel did not engrave the recommendation exactly once")
+assert(Settings.get_ly_score(stale.path) == 7,
+    "Cancel rewrote the stale score choice")
+print("OK: a stale choice asks again; Cancel engraves the recommendation without saving")
+
+-- Nothing saved yet: same first-open flow, and the dialog returns next time.
+Settings.save_ly_score("samples/choice.ly", nil)
+local fresh = make_viewer("samples/choice.ly")
+dialogs = #shown
+reset_log()
+fresh:init()
+assert(#shown == dialogs + 1 and fresh.ly_choice_pending,
+    "no remembered score did not open the dialog")
+radio = shown[#shown]
+assert(radio.radio_buttons[1][1].checked == true,
+    "the recommendation was not preselected")
+radio.cancel_callback()
+assert(Settings.get_ly_score(fresh.path) == nil,
+    "Cancel memorised the recommendation")
+assert(opens_preceded_by(read_log(), "set ly-score 0") == 1,
+    "Cancel did not open the recommendation")
+local again = make_viewer("samples/choice.ly")
+dialogs = #shown
+again:init()
+assert(#shown == dialogs + 1, "the dialog did not come back after Cancel")
+shown[#shown].cancel_callback()
+print("OK: Cancel with no choice engraves the recommendation and asks again next time")
+
+-- Apply on the first open still stores the choice and opens only once.
+local applied = make_viewer("samples/choice.ly")
+dialogs = #shown
+reset_log()
+applied:init()
+radio = shown[#shown]
+radio.callback({ provider = 2 })
+assert(opens_preceded_by(read_log(), "set ly-score 2") == 1,
+    "Apply did not engrave the chosen score exactly once")
+assert(Settings.get_ly_score(applied.path) == 2,
+    "Apply did not save the chosen score")
+print("OK: Apply on the first open saves the choice and engraves it once")
+
+-- The menu remains the way to rechoose, and its Cancel leaves the engraving
+-- and the remembered choice alone.
+local rechoose = make_viewer("samples/choice.ly")
+dialogs = #shown
+reset_log()
+rechoose:init()
+assert(#shown == dialogs, "the menu viewer reopened the first-open dialog")
+rechoose:show_score_dialog()
+assert(#shown == dialogs + 1, "the menu no longer offers Choose score…")
+radio = shown[#shown]
+assert(radio.radio_buttons[2][1].checked == true,
+    "the remembered choice was not checked in the menu dialog")
+radio.cancel_callback()
+assert(Settings.get_ly_score(rechoose.path) == 2 and Engine.ly_score() == 2,
+    "Cancel in the menu changed the remembered choice")
+print("OK: the menu rechooses a remembered score and Cancel keeps it")
+
 -- The Score tab and the plugin menu expose the entry only with a choice.
 local with_choice = make_viewer("samples/choice.ly")
 with_choice:probe_score_choice()

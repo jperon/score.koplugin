@@ -141,8 +141,10 @@ has_score_choice = (candidates) -> #engravable_candidates(candidates) > 1
 
 -- One radio-button dialog listing the readable labels from score_engine.
 -- The recommended candidate is marked in its label; `selected` (the saved
--- choice, else the recommendation) is checked. Apply saves the choice; Cancel
--- and a tap outside keep the current one. `on_choice` receives the index.
+-- choice, else the recommendation) is checked. Apply saves the choice through
+-- `on_choice`; Cancel and a tap outside go through `on_cancel`, which is told
+-- apart from applying the preselected candidate so the caller can open the
+-- score without memorising anything.
 show_score_dialog = (ctx) ->
   RadioButtonWidget = require "ui/widget/radiobuttonwidget"
   choices = ctx.candidates or {}
@@ -158,14 +160,21 @@ show_score_dialog = (ctx) ->
     return if chosen
     chosen = true
     ctx.on_choice index if ctx.on_choice
+  on_cancel = ->
+    return if chosen
+    chosen = true
+    if ctx.on_cancel
+      ctx.on_cancel!
+    elseif ctx.on_choice
+      ctx.on_choice ctx.selected
   dialog = RadioButtonWidget\new
     title_text: T("Choose score")
     info_text: T("Select the score to engrave for this file.")
     width_factor: 0.9
     radio_buttons: radio_buttons
     callback: (radio) -> on_choice radio.provider
-    cancel_callback: -> on_choice ctx.selected
-    close_callback: -> on_choice ctx.selected unless chosen
+    cancel_callback: on_cancel
+    close_callback: on_cancel
   UIManager\show dialog
   dialog
 

@@ -175,6 +175,18 @@ show_score_dialog = function(ctx)
       return ctx.on_choice(index)
     end
   end
+  local on_cancel
+  on_cancel = function()
+    if chosen then
+      return 
+    end
+    chosen = true
+    if ctx.on_cancel then
+      return ctx.on_cancel()
+    elseif ctx.on_choice then
+      return ctx.on_choice(ctx.selected)
+    end
+  end
   local dialog = RadioButtonWidget:new({
     title_text = T("Choose score"),
     info_text = T("Select the score to engrave for this file."),
@@ -183,14 +195,8 @@ show_score_dialog = function(ctx)
     callback = function(radio)
       return on_choice(radio.provider)
     end,
-    cancel_callback = function()
-      return on_choice(ctx.selected)
-    end,
-    close_callback = function()
-      if not (chosen) then
-        return on_choice(ctx.selected)
-      end
-    end
+    cancel_callback = on_cancel,
+    close_callback = on_cancel
   })
   UIManager:show(dialog)
   return dialog
