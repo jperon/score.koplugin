@@ -15,3 +15,6 @@
 # Local build artefacts and scratch space
 bin/
 tmp/
+
+# Built Android FFI libraries
+lib/
