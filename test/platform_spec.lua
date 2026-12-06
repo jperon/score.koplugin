@@ -87,4 +87,17 @@ copied = Engine.private_library(source)
 assert(copied == dest, "refresh returned a different path: " .. tostring(tostring(copied)))
 assert(read_file(dest) == read_file(source), "changed source was not recopied")
 package.loaded.android = saved_android
+local exe = os.getenv("SCORETK_ENGRAVE_SERVE")
+if exe then
+  package.loaded.device = {
+    isAndroid = function()
+      return false
+    end
+  }
+  local version, err = Engine.version()
+  assert(version, "exec backend failed: " .. tostring(tostring(err)))
+  assert(Engine.pid() and Engine.pid() > 0, "no exec child")
+  Engine.close()
+  assert(Engine.pid() == nil, "exec child left running")
+end
 return print("OK: backend, 4 Android ABIs, 4 Linux arches, private library copy")

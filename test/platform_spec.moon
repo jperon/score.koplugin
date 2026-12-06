@@ -84,4 +84,14 @@ assert copied == dest, "refresh returned a different path: #{tostring copied}"
 assert read_file(dest) == read_file(source), "changed source was not recopied"
 package.loaded.android = saved_android
 
+-- Non-Android still reaches the host/Kobo executable through fork/exec.
+exe = os.getenv "SCORETK_ENGRAVE_SERVE"
+if exe
+  package.loaded.device = { isAndroid: -> false }
+  version, err = Engine.version!
+  assert version, "exec backend failed: #{tostring err}"
+  assert Engine.pid! and Engine.pid! > 0, "no exec child"
+  Engine.close!
+  assert Engine.pid! == nil, "exec child left running"
+
 print "OK: backend, 4 Android ABIs, 4 Linux arches, private library copy"
