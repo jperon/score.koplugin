@@ -237,6 +237,7 @@ assert_sized_opens = function(log, scale, text_scale, part_lines, overlap)
   table.insert(prefix, "set text " .. tostring(string.format('%.2f', text_scale)))
   table.insert(prefix, "set overlap " .. tostring(overlap))
   table.insert(prefix, "set hide-empty " .. tostring(Engine.hide_empty() and 'on' or 'off'))
+  table.insert(prefix, "set ly-score " .. tostring(Engine.ly_score() and tostring(Engine.ly_score()) or 'auto'))
   local opens = 0
   for i, line in ipairs(lines) do
     local _continue_0 = false

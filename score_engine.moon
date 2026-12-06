@@ -3,11 +3,13 @@
 -- All layout memory lives in the child and returns to the system when it
 -- exits. KOReader only keeps two pipe descriptors and one BB8 page buffer,
 -- sized to the engraved page (which may be taller than the screen).
--- Protocol: `version`, `set <key> <value>`, `open <w> <h> <path>`, `parts`,
--- `page <n>`, `measures <n>`, `close`, `quit`. The `set` keys are `scale`
--- (0.07..3), `text` (0.1..3), `part <index> <percent>` (10..300, 100 clears the
--- override), `parts reset`, `overlap` (0..8) and `hide-empty` (on|off); all of
--- them affect the next `open` only.
+-- Protocol: `version`, `scores <path>`, `set <key> <value>`,
+-- `open <w> <h> <path>`, `parts`, `page <n>`, `measures <n>`, `close`, `quit`.
+-- The `set` keys are `scale` (0.07..3), `text` (0.1..3), `part <index>
+-- <percent>` (10..300, 100 clears the override), `parts reset`, `overlap`
+-- (0..8), `hide-empty` (on|off) and `ly-score <index>|auto`; all of them affect
+-- the next `open` only. `scores` lists a LilyPond file's `\score` candidates
+-- (`ok <n>` then one line per candidate, `*` marking the recommendation).
 -- Replies are `ok …` / `err <message>`; a page reply (`ok <bytes> <H>`) is
 -- followed by exactly w*H raw grey bytes (0 = black), row by row, without
 -- padding. H is the full engraved page height, at least the screen height;
@@ -387,6 +389,101 @@ parse_reply = (line) ->
   return nil, line\sub 5 if line\match "^err "
   nil, "unexpected reply: #{line}"
 
+-- A `scores` line looks like ` 0 * book=1 staves=2 elements=8 groups=Staff
+-- flags=layout title="…" piece="…" suffix="…"`. The quoted values may contain
+-- spaces; only the title/piece/suffix are used to build a readable label.
+quoted_field = (text, key) ->
+  prefix = key .. '="'
+  pos = text\find prefix, 1, true
+  return nil unless pos
+  i = pos + #prefix
+  chars = {}
+  while i <= #text
+    ch = text\sub i, i
+    if ch == "\\"
+      following = text\sub i + 1, i + 1
+      if following == '"'
+        chars[#chars + 1] = '"'
+        i += 2
+        continue
+      chars[#chars + 1] = ch
+      i += 1
+      continue
+    break if ch == '"'
+    chars[#chars + 1] = ch
+    i += 1
+  table.concat chars
+
+parse_score_line = (line) ->
+  index_text, marker, rest = line\match "^%s*(%d+)%s+([* ])%s+(.-)%s*$"
+  return nil unless index_text
+  index = tonumber index_text
+  flags = rest\match "flags=(%S+)"
+  midi_only = false
+  if flags
+    for flag in flags\gmatch "[^,]+"
+      midi_only = true if flag == "midi-only"
+  title = quoted_field rest, "title"
+  piece = quoted_field rest, "piece"
+  suffix = quoted_field rest, "suffix"
+  book = rest\match "book=(%S+)"
+  staves = tonumber rest\match "staves=(%d+)"
+  elements = tonumber rest\match "elements=(%d+)"
+  groups = rest\match "groups=(%S*)"
+  name = nil
+  for candidate in *{title, piece, suffix}
+    if candidate and candidate ~= ""
+      name = candidate
+      break
+  name = "Score #{index + 1}" unless name
+  details = {}
+  table.insert details, "book #{book}" if book and book ~= "-"
+  table.insert details, "#{staves} staves" if staves
+  table.insert details, "★ recommended" if marker == "*"
+  label = "#{index + 1}. #{name}"
+  label = label .. " — " .. table.concat(details, ", ") if #details > 0
+  {
+    :index
+    :label
+    :midi_only
+    recommended: marker == "*"
+    :staves, :elements, :groups, :book, :title, :piece, :suffix
+  }
+
+-- Lists the `\score` candidates of a LilyPond file without opening it. The
+-- reply is `ok <n>` followed by n lines; an engine predating `scores` answers
+-- `err`, which the caller treats as "no choice to offer".
+scores = (path) ->
+  ok, err = start!
+  return nil, err unless ok
+  ok, err = write_all write_fd, "scores #{path}\n"
+  unless ok
+    kill_and_reap!
+    return nil, err
+  deadline = now_ms! + VERSION_TIMEOUT
+  line, err = read_line deadline
+  unless line
+    kill_and_reap!
+    return nil, err
+  payload, err = parse_reply line
+  return nil, err unless payload
+  count = tonumber payload\match "^%s*(%d+)%s*$"
+  return nil, "unexpected scores reply: #{payload}" unless count
+  candidates = {}
+  bad = nil
+  for _ = 1, count
+    row, err = read_line deadline
+    unless row
+      kill_and_reap!
+      return nil, err
+    candidate = parse_score_line row
+    if candidate
+      table.insert candidates, candidate
+    else
+      bad = "unexpected score line: #{row}"
+  return nil, bad if bad
+  candidates
+
 -- Sends a command and reads its one-line reply; a dead engine is reaped.
 request = (command, timeout) ->
   ok, err = start!
@@ -411,6 +508,8 @@ text_scale = 1.0
 part_sizes = {}
 overlap = 0
 hide_empty = false
+-- nil means `auto`: let the engine engrave its recommended candidate.
+ly_score = nil
 
 -- An old engine answers `err` to `set overlap`: that must not prevent the
 -- score from opening. Keep the message in KOReader's log (stdout in tests).
@@ -436,39 +535,51 @@ set_sizes = ->
   return nil, err unless ok
   true
 
+-- A transport failure reaped the child: a fresh one knows none of our
+-- settings. Replay them all in the order `open` expects, without recursing
+-- through the individual apply_* functions.
+replay_settings = ->
+  ok, err = set_sizes!
+  return nil, err unless ok
+  ok, err = request "set overlap #{overlap}", VERSION_TIMEOUT
+  return nil, err unless ok
+  ok, err = request "set hide-empty #{hide_empty and 'on' or 'off'}", VERSION_TIMEOUT
+  return nil, err unless ok
+  ok, err = request "set ly-score #{ly_score and (tostring ly_score) or 'auto'}", VERSION_TIMEOUT
+  return nil, err unless ok
+  true
+
 -- Sent on every open, like the sizes: a reopen after suspend or after the
 -- engine died starts a fresh child, which must receive the overlap again.
--- A protocol `err` is harmless; a transport failure already reaped the child,
--- so reapply everything to the new one before the open.
+-- A protocol `err` is harmless; a transport failure replays every setting.
 apply_overlap = ->
   ok, err = request "set overlap #{overlap}", VERSION_TIMEOUT
   return true if ok
-  if down
-    ok, err = set_sizes!
-    return nil, err unless ok
-    ok, err = request "set overlap #{overlap}", VERSION_TIMEOUT
-    return nil, err unless ok
-    return true
+  return replay_settings! if down
   log_warning "set overlap ignored: #{err}"
   true
 
 -- Hides staves with no notes from the second system on. Sent on every open,
 -- like overlap: a new child after suspend or a crash needs it again. An old
--- engine answering `err` is logged and ignored; a transport failure reaps the
--- child, so all persistent settings are replayed before the command is retried.
+-- engine answering `err` is logged and ignored; a transport failure replays
+-- all persistent settings before continuing.
 apply_hide_empty = ->
   value = hide_empty and "on" or "off"
   ok, err = request "set hide-empty #{value}", VERSION_TIMEOUT
   return true if ok
-  if down
-    ok, err = set_sizes!
-    return nil, err unless ok
-    ok, err = apply_overlap!
-    return nil, err unless ok
-    ok, err = request "set hide-empty #{value}", VERSION_TIMEOUT
-    return nil, err unless ok
-    return true
+  return replay_settings! if down
   log_warning "set hide-empty ignored: #{err}"
+  true
+
+-- Selects the LilyPond candidate for the next `open`, just like the other
+-- runtime settings. An old engine answering `err` is logged and ignored; a
+-- transport failure replays the whole setting set on the new child.
+apply_ly_score = ->
+  value = ly_score and (tostring ly_score) or "auto"
+  ok, err = request "set ly-score #{value}", VERSION_TIMEOUT
+  return true if ok
+  return replay_settings! if down
+  log_warning "set ly-score ignored: #{err}"
   true
 
 -- One page attempt; transport failures mark the engine down, protocol errors
@@ -555,6 +666,21 @@ M = {
     true
 
   hide_empty: -> hide_empty
+
+  -- LilyPond `\score` candidates of a file: { { index:, label:, recommended:,
+  -- midi_only:, … }, … }, in file order. No document is opened, and an engine
+  -- without `scores` returns nil plus its `err` message (no choice to offer).
+  scores: (path) -> scores path
+
+  -- Candidate index to engrave for the next opens; nil (or "auto") restores
+  -- the engine's recommendation. Replayed before every open, like the sizes.
+  set_ly_score: (index) ->
+    index = tonumber index
+    ly_score = index and math.floor index or nil
+    ly_score = nil if ly_score and ly_score < 0
+    true
+
+  ly_score: -> ly_score
 
   -- Part percentages (0-based index → percent) used by the next opens, e.g.
   -- { [0] = 70 }. 100 removes the override; out-of-range values are dropped.
@@ -664,6 +790,8 @@ M = {
     ok, err = apply_overlap!
     return nil, err unless ok
     ok, err = apply_hide_empty!
+    return nil, err unless ok
+    ok, err = apply_ly_score!
     return nil, err unless ok
     line, err = request "open #{width} #{height} #{path}", OPEN_TIMEOUT
     return nil, err unless line

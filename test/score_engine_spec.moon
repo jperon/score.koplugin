@@ -262,6 +262,7 @@ assert_sized_opens = (log, scale, text_scale, part_lines, overlap) ->
   table.insert prefix, "set text #{string.format '%.2f', text_scale}"
   table.insert prefix, "set overlap #{overlap}"
   table.insert prefix, "set hide-empty #{Engine.hide_empty! and 'on' or 'off'}"
+  table.insert prefix, "set ly-score #{Engine.ly_score! and tostring(Engine.ly_score!) or 'auto'}"
   opens = 0
   for i, line in ipairs lines
     continue unless line\match "^open "
