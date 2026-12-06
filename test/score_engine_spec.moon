@@ -39,15 +39,17 @@ assert Engine.abi_for_arch("arm64") == "arm64-v8a",
   "arm64 must map to arm64-v8a"
 assert Engine.abi_for_arch("arm") == "armeabi-v7a",
   "arm must map to armeabi-v7a"
-assert Engine.abi_for_arch("x64") == nil, "x64 has no Android FFI library"
+assert Engine.abi_for_arch("x64") == "x86_64",
+  "x64 must map to x86_64"
 lib64 = Engine.lib_path_for_arch "arm64"
 assert lib64 and lib64\match("/lib/arm64%-v8a/libscoretk_ffi%.so$"),
   "wrong arm64 library path: #{tostring lib64}"
 lib32 = Engine.lib_path_for_arch "arm"
 assert lib32 and lib32\match("/lib/armeabi%-v7a/libscoretk_ffi%.so$"),
   "wrong arm library path: #{tostring lib32}"
-assert Engine.lib_path_for_arch("x64") == nil,
-  "unsupported architecture must have no library path"
+lib_x64 = Engine.lib_path_for_arch "x64"
+assert lib_x64 and lib_x64\match("/lib/x86_64/libscoretk_ffi%.so$"),
+  "wrong x64 library path: #{tostring lib_x64}"
 print "OK: Android selects FFI, Kobo selects exec; lib paths map arm64/arm to the two ABIs"
 
 version, err = Engine.version!
