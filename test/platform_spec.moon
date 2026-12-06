@@ -82,6 +82,17 @@ write_file source, string.rep("b", 137)
 copied = Engine.private_library source
 assert copied == dest, "refresh returned a different path: #{tostring copied}"
 assert read_file(dest) == read_file(source), "changed source was not recopied"
+
+-- Same size, newer source: mtime must trigger a refresh too. The copy is
+-- written to a temporary sibling and renamed, so no .tmp is left behind.
+os.execute "sleep 1.2"
+write_file source, string.rep("c", 137)
+copied = Engine.private_library source
+assert copied == dest, "mtime refresh returned a different path"
+assert read_file(dest) == read_file(source), "same-size newer source was not recopied"
+temp = io.open "#{dest}.tmp", "rb"
+assert temp == nil, "temporary copy was left behind"
+temp\close! if temp
 package.loaded.android = saved_android
 
 -- Non-Android still reaches the host/Kobo executable through fork/exec.

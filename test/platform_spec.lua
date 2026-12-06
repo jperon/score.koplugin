@@ -86,6 +86,16 @@ write_file(source, string.rep("b", 137))
 copied = Engine.private_library(source)
 assert(copied == dest, "refresh returned a different path: " .. tostring(tostring(copied)))
 assert(read_file(dest) == read_file(source), "changed source was not recopied")
+os.execute("sleep 1.2")
+write_file(source, string.rep("c", 137))
+copied = Engine.private_library(source)
+assert(copied == dest, "mtime refresh returned a different path")
+assert(read_file(dest) == read_file(source), "same-size newer source was not recopied")
+local temp = io.open(tostring(dest) .. ".tmp", "rb")
+assert(temp == nil, "temporary copy was left behind")
+if temp then
+  temp:close()
+end
 package.loaded.android = saved_android
 local exe = os.getenv("SCORETK_ENGRAVE_SERVE")
 if exe then

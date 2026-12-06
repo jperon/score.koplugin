@@ -134,7 +134,9 @@ find_library = ->
 
 -- /sdcard is mounted noexec and the app's seccomp forbids memfd_create: the
 -- library must live in KOReader's private directory before dlopen. Copy it in
--- the parent, before the fork; recopy whenever its size changes.
+-- the parent, before the fork; recopy when its size OR its modification time
+-- changed. Write beside the destination and rename only once the copy is
+-- complete, so an interrupted copy never leaves a truncated library.
 private_library = (source) ->
   ok, android = pcall require, "android"
   return nil, "android.dir unavailable" unless ok and type(android) == "table" and type(android.dir) == "string"
@@ -142,19 +144,27 @@ private_library = (source) ->
   if lfs and lfs.attributes
     src_size = lfs.attributes source, "size"
     dst_size = lfs.attributes dest, "size"
-    return dest if src_size and src_size == dst_size
+    src_time = lfs.attributes source, "modification"
+    dst_time = lfs.attributes dest, "modification"
+    if src_size and dst_size and src_time and dst_time
+      return dest if src_size == dst_size and src_time <= dst_time
   input = io.open source, "rb"
   return nil, "cannot read #{source}" unless input
-  output = io.open dest, "wb"
+  temp = "#{dest}.tmp"
+  output = io.open temp, "wb"
   unless output
     input\close!
-    return nil, "cannot write #{dest}"
+    return nil, "cannot write #{temp}"
   while true
     block = input\read 65536
     break unless block
     output\write block
   input\close!
   output\close!
+  renamed, err = os.rename temp, dest
+  unless renamed
+    os.remove temp
+    return nil, "cannot install #{dest}: #{tostring err}"
   dest
 
 -- Pages can be taller than the screen, so the page buffer is allocated here,
@@ -275,8 +285,11 @@ start = ->
 
   if child == 0
     if android
-      -- No require, logger or Lua string work here: dlopen the private copy,
-      -- dlsym the shared serve loop, serve on the inherited pipe ends, _exit.
+      -- No require, logger or Lua string work here: drop the parent's pipe
+      -- ends so our own serve sees EOF if KOReader dies, then dlopen the
+      -- private copy, dlsym the shared serve loop and serve on our two ends.
+      C.close to_child[1]
+      C.close from_child[0]
       bib = C.dlopen nom_bib, RTLD_NOW
       C._exit 127 unless bib
       sym = C.dlsym bib, nom_symbole

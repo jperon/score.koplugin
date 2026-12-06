@@ -162,18 +162,23 @@ private_library = function(source)
   if lfs and lfs.attributes then
     local src_size = lfs.attributes(source, "size")
     local dst_size = lfs.attributes(dest, "size")
-    if src_size and src_size == dst_size then
-      return dest
+    local src_time = lfs.attributes(source, "modification")
+    local dst_time = lfs.attributes(dest, "modification")
+    if src_size and dst_size and src_time and dst_time then
+      if src_size == dst_size and src_time <= dst_time then
+        return dest
+      end
     end
   end
   local input = io.open(source, "rb")
   if not (input) then
     return nil, "cannot read " .. tostring(source)
   end
-  local output = io.open(dest, "wb")
+  local temp = tostring(dest) .. ".tmp"
+  local output = io.open(temp, "wb")
   if not (output) then
     input:close()
-    return nil, "cannot write " .. tostring(dest)
+    return nil, "cannot write " .. tostring(temp)
   end
   while true do
     local block = input:read(65536)
@@ -184,6 +189,11 @@ private_library = function(source)
   end
   input:close()
   output:close()
+  local renamed, err = os.rename(temp, dest)
+  if not (renamed) then
+    os.remove(temp)
+    return nil, "cannot install " .. tostring(dest) .. ": " .. tostring(tostring(err))
+  end
   return dest
 end
 local Blitbuffer = nil
@@ -346,6 +356,8 @@ start = function()
   end
   if child == 0 then
     if android then
+      C.close(to_child[1])
+      C.close(from_child[0])
       local bib = C.dlopen(nom_bib, RTLD_NOW)
       if not (bib) then
         C._exit(127)
