@@ -1,0 +1,138 @@
+name: release
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - 'v*'
+
+# Deux pushes successifs sur master ne doivent pas se disputer le tag rolling.
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      # scoretk/scripts/*.sh re-exécutent dans `nix develop` (musl + rust-lld)
+      # et `nix develop .#android` (NDK API 21). Les flakes sont activés par
+      # l'action ; les paquets unfree du shell Android sont configurés dans le
+      # flake du sous-module.
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+
+      - name: Check scoretk submodule
+        run: |
+          set -eu
+          git submodule status scoretk
+          test -f scoretk/flake.nix
+          test -f scoretk/scripts/build-engrave-serve-linux.sh
+          test -f scoretk/scripts/build-ffi-android.sh
+
+      # Quatre exécutables musl statiques + quatre .so Android, une seule fois
+      # chacun, via tools/build-scoretk.sh all.
+      - name: Build all scoretk binaries in Nix
+        run: bash tools/build-all.sh
+
+      # Le Kobo Mini (i.MX50 Cortex-A8, noyau 2.6.35) n'a ni VFPv4/FMA, ni
+      # NEON, ni idiv : l'attribut VFPv3-D16 est la limite haute. readelf -A
+      # vérifie le binaire réellement livré, pas seulement les options Cargo.
+      - name: Verify armv7 binary stays Cortex-A8 compatible
+        env:
+          SERVER: bin/linux-armv7/scoretk-engrave-serve
+        run: |
+          set -euo pipefail
+          erreur() { echo "verification armv7: $*" >&2; exit 1; }
+          [ -x "$SERVER" ] || erreur "$SERVER absent ou non exécutable"
+
+          attrs="$(readelf -A "$SERVER")"
+          printf '%s\n' "$attrs"
+
+          attr() {
+            awk -F: -v tag="$1" '
+              $1 ~ "^[[:space:]]*" tag "$" {
+                value = $2
+                sub(/^[[:space:]]+/, "", value)
+                sub(/[[:space:]]+$/, "", value)
+                print value
+              }' <<<"$attrs"
+          }
+          cpu="$(attr Tag_CPU_arch)"
+          profile="$(attr Tag_CPU_arch_profile)"
+          fp="$(attr Tag_FP_arch)"
+          simd="$(attr Tag_Advanced_SIMD_arch)"
+          div="$(attr Tag_DIV_use)"
+
+          printf 'CPU=%s profil=%s FP=%s SIMD=%s DIV=%s\n' \
+            "$cpu" "$profile" "$fp" "${simd:-<absent>}" "${div:-<absent>}"
+
+          [ "$cpu" = v7 ] || erreur "Tag_CPU_arch='$cpu' (attendu v7)"
+          [ "$profile" = Application ] \
+            || erreur "Tag_CPU_arch_profile='$profile' (attendu Application)"
+          [ "$fp" = VFPv3-D16 ] \
+            || erreur "Tag_FP_arch='$fp' (attendu VFPv3-D16 : ni VFPv4 ni FMA)"
+          case "$simd" in
+            ''|None|none) ;;
+            *) erreur "Tag_Advanced_SIMD_arch='$simd' (NEON interdit)" ;;
+          esac
+          # Sans attribut, l'ABI ARM considère la division matérielle comme
+          # interdite ; toute valeur explicite autre que "Not allowed" l'autorise.
+          case "$div" in
+            ''|'Not allowed') ;;
+            *) erreur "Tag_DIV_use='$div' (idiv interdit)" ;;
+          esac
+          if grep -Eqi 'Fused[- ]?MAC|VFPv4|FPv4' <<<"$attrs"; then
+            erreur "attribut FMA/VFPv4 dans readelf -A"
+          fi
+          echo "armv7: ARMv7-A + VFPv3-D16, sans NEON/VFPv4/FMA/idiv"
+
+      # Un seul zip, avec le dossier racine attendu par l'appstore.
+      - name: Package appstore zip
+        run: bash tools/package-plugin.sh --zip score.koplugin.zip
+
+      - name: Publish stable release (tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" score.koplugin.zip --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" score.koplugin.zip \
+              --title "Score viewer $GITHUB_REF_NAME" --generate-notes
+          fi
+
+      # Prerelease « rolling » : le tag est DÉPLACÉ sur le commit, l'asset est
+      # remplacé (--clobber) et la release reste marquée prerelease.
+      - name: Publish rolling prerelease (push master)
+        if: github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          notes="Preversion automatique du commit $GITHUB_SHA"
+          title="Score viewer rolling ($GITHUB_SHA)"
+          git tag -f rolling "$GITHUB_SHA"
+          git push --force origin refs/tags/rolling
+          if gh release view rolling >/dev/null 2>&1; then
+            gh release upload rolling score.koplugin.zip --clobber
+            gh release edit rolling --prerelease --target "$GITHUB_SHA" \
+              --title "$title" --notes "$notes"
+          else
+            gh release create rolling score.koplugin.zip --prerelease \
+              --target "$GITHUB_SHA" --title "$title" --notes "$notes"
+          fi
