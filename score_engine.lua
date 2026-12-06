@@ -4,6 +4,7 @@ local C = ffi.C
 pcall(ffi.cdef, [[int execv(const char *, char *const[]);
 typedef void (*st_signal_handler_t)(int);
 st_signal_handler_t signal(int, st_signal_handler_t);
+int scoretk_ffi_serve(int in_fd, int out_fd);
 ]])
 pcall(function()
   return C.signal(13, ffi.cast("st_signal_handler_t", 1))
@@ -18,8 +19,50 @@ local PAGE_TIMEOUT = 10000
 local VERSION_TIMEOUT = 5000
 local BIN_NAME = "scoretk-engrave-serve"
 local ENV_VAR = "SCORETK_ENGRAVE_SERVE"
+local LIB_NAME = "libscoretk_ffi.so"
+local ABI_BY_ARCH = {
+  arm64 = "arm64-v8a",
+  arm = "armeabi-v7a"
+}
 local source = debug.getinfo(1, "S").source
 local plugin_dir = source:match("^@(.*)/[^/]+$" or ".")
+local is_android
+is_android = function()
+  local ok, Device = pcall(require, "device")
+  if not (ok) then
+    return false
+  end
+  if type(Device.isAndroid) == "function" then
+    return Device:isAndroid()
+  end
+  return false
+end
+local abi_for_arch
+abi_for_arch = function(arch)
+  return ABI_BY_ARCH[arch]
+end
+local lib_path_for_arch
+lib_path_for_arch = function(arch)
+  local abi = abi_for_arch(arch)
+  if not (abi) then
+    return nil, "unsupported architecture: " .. tostring(tostring(arch))
+  end
+  return tostring(plugin_dir) .. "/lib/" .. tostring(abi) .. "/" .. tostring(LIB_NAME)
+end
+local find_library
+find_library = function()
+  if not (jit and jit.arch) then
+    return nil, "unknown architecture: " .. tostring(tostring(jit and jit.arch))
+  end
+  local path, err = lib_path_for_arch(jit.arch)
+  if not (path) then
+    return nil, err
+  end
+  if not (C.access(path, 0) == 0) then
+    return nil, tostring(path) .. ": introuvable"
+  end
+  return path
+end
 local Blitbuffer = nil
 local get_blitbuffer
 get_blitbuffer = function()
@@ -125,9 +168,21 @@ start = function()
   if pid and pid > 0 then
     return true
   end
-  local ok, exe = pcall(find_executable)
-  if not (ok) then
-    return nil, tostring(exe)
+  local android = is_android()
+  local exe = nil
+  local lib_path = nil
+  if android then
+    local ok, found = pcall(find_library)
+    if not (ok) then
+      return nil, tostring(found)
+    end
+    lib_path = found
+  else
+    local ok, found = pcall(find_executable)
+    if not (ok) then
+      return nil, tostring(found)
+    end
+    exe = found
   end
   local to_child = ffi.new("int[2]")
   local from_child = ffi.new("int[2]")
@@ -147,6 +202,14 @@ start = function()
     return nil, "fork failed: " .. tostring(err)
   end
   if child == 0 then
+    if android then
+      local ok, rc = pcall(function()
+        local loaded = ffi.load(lib_path)
+        return loaded.scoretk_ffi_serve(to_child[0], from_child[1])
+      end)
+      local code = ok and rc == 0 and 0 or 1
+      C._exit(code)
+    end
     C.dup2(to_child[0], 0)
     C.dup2(from_child[1], 1)
     for fd = 3, 256 do
@@ -419,6 +482,18 @@ local M
 M = {
   BIN_NAME = BIN_NAME,
   ENV_VAR = ENV_VAR,
+  is_android = function()
+    return is_android()
+  end,
+  backend = function()
+    return is_android() and "ffi" or "exec"
+  end,
+  abi_for_arch = function(arch)
+    return abi_for_arch(arch)
+  end,
+  lib_path_for_arch = function(arch)
+    return lib_path_for_arch(arch)
+  end,
   pid = function()
     return pid
   end,

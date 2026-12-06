@@ -23,6 +23,7 @@ pcall ffi.cdef, [[
 int execv(const char *, char *const[]);
 typedef void (*st_signal_handler_t)(int);
 st_signal_handler_t signal(int, st_signal_handler_t);
+int scoretk_ffi_serve(int in_fd, int out_fd);
 ]]
 pcall -> C.signal(13, ffi.cast("st_signal_handler_t", 1)) -- SIGPIPE
 
@@ -34,9 +35,37 @@ VERSION_TIMEOUT = 5000
 
 BIN_NAME = "scoretk-engrave-serve"
 ENV_VAR = "SCORETK_ENGRAVE_SERVE"
+LIB_NAME = "libscoretk_ffi.so"
+ABI_BY_ARCH = {
+  arm64: "arm64-v8a"
+  arm: "armeabi-v7a"
+}
 
 source = debug.getinfo(1, "S").source
 plugin_dir = source\match "^@(.*)/[^/]+$" or "."
+
+-- Android forbids execve of a file in the app's data directory, so the forked
+-- child loads the cdylib instead. Kobo keeps its static musl process. KOReader
+-- has already loaded its Device module; host-side tests may not have it.
+is_android = ->
+  ok, Device = pcall require, "device"
+  return false unless ok
+  return Device\isAndroid! if type(Device.isAndroid) == "function"
+  false
+
+abi_for_arch = (arch) -> ABI_BY_ARCH[arch]
+
+lib_path_for_arch = (arch) ->
+  abi = abi_for_arch arch
+  return nil, "unsupported architecture: #{tostring arch}" unless abi
+  "#{plugin_dir}/lib/#{abi}/#{LIB_NAME}"
+
+find_library = ->
+  return nil, "unknown architecture: #{tostring jit and jit.arch}" unless jit and jit.arch
+  path, err = lib_path_for_arch jit.arch
+  return nil, err unless path
+  return nil, "#{path}: introuvable" unless C.access(path, 0) == 0 -- F_OK
+  path
 
 -- Pages can be taller than the screen, so the page buffer is allocated here,
 -- after the reply gives its height. KOReader's ffi/blitbuffer is required
@@ -112,8 +141,19 @@ kill_and_reap = ->
 
 start = ->
   return true if pid and pid > 0
-  ok, exe = pcall find_executable
-  return nil, tostring(exe) unless ok
+  -- Resolve the backend path in the parent: the child only calls ffi.load,
+  -- scoretk_ffi_serve and _exit (KOReader's Android process is multithreaded).
+  android = is_android!
+  exe = nil
+  lib_path = nil
+  if android
+    ok, found = pcall find_library
+    return nil, tostring(found) unless ok
+    lib_path = found
+  else
+    ok, found = pcall find_executable
+    return nil, tostring(found) unless ok
+    exe = found
 
   to_child = ffi.new "int[2]"
   from_child = ffi.new "int[2]"
@@ -130,7 +170,16 @@ start = ->
     return nil, "fork failed: #{err}"
 
   if child == 0
-    -- stdin/stdout are the protocol pipes; stderr stays in KOReader's log.
+    if android
+      -- No require, logger or other Lua work here: only dlopen, serve on the
+      -- inherited pipe ends, and leave the parent's Lua loop for good.
+      ok, rc = pcall ->
+        loaded = ffi.load lib_path
+        loaded.scoretk_ffi_serve to_child[0], from_child[1]
+      code = ok and rc == 0 and 0 or 1
+      C._exit code
+    -- Kobo: stdin/stdout are the protocol pipes; stderr stays in KOReader's
+    -- log. This path is unchanged from the static musl executable.
     C.dup2 to_child[0], 0
     C.dup2 from_child[1], 1
     for fd = 3, 256
@@ -327,6 +376,12 @@ local ^  -- forward declare M for the restart closures below
 M = {
   :BIN_NAME
   :ENV_VAR
+
+  -- Platform helpers, used by start() and exposed for host-side tests.
+  is_android: -> is_android!
+  backend: -> is_android! and "ffi" or "exec"
+  abi_for_arch: (arch) -> abi_for_arch arch
+  lib_path_for_arch: (arch) -> lib_path_for_arch arch
 
   -- For tests only: PID of our own child, or nil.
   pid: -> pid
