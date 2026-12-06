@@ -12,7 +12,7 @@ local KOROOT = os.getenv("KOROOT") or "/home/jacques/programmes/liseuse/koreader
 local real_engine = os.getenv("SCORETK_ENGRAVE_SERVE")
 package.path = KOROOT .. "/base/?.lua;./?.lua;" .. package.path
 
-local shown, last_radio, last_touch = {}, nil, nil
+local shown, show_order, last_radio, last_touch = {}, {}, nil, nil
 local screen = {
     DEVICE_ROTATED_UPRIGHT = 0, DEVICE_ROTATED_CLOCKWISE = 1,
     DEVICE_ROTATED_UPSIDE_DOWN = 2, DEVICE_ROTATED_COUNTER_CLOCKWISE = 3,
@@ -43,7 +43,15 @@ mod("ui/widget/pathchooser", { new = function() return {} end })
 mod("readhistory", { addItem = function() end, hist = {} })
 mod("ui/uimanager", {
     broadcastEvent = function() end,
-    show = function(_, widget) shown[#shown + 1] = widget end,
+    -- Mimic UIManager:show: the widget goes on the window stack first, then
+    -- receives its Show event. The viewer uses that event to present a pending
+    -- score choice, so the dialog must land *after* it in `show_order`.
+    show = function(_, widget)
+        shown[#shown + 1] = widget
+        show_order[#show_order + 1] = widget.title_text or widget.name or "widget"
+        if widget.onShow then widget:onShow() end
+    end,
+    close = function() end,
     setDirty = function() end,
 })
 mod("ui/widget/container/widgetcontainer", { extend = function(_, t) return t end })
@@ -98,6 +106,16 @@ local Settings = require("score_settings")
 local Viewer = require("score_viewer")
 local Score = require("score_main")
 local Engine = require("score_engine")
+local UIManager = require("ui/uimanager")
+
+local function show_widget(widget) UIManager.show(nil, widget) end
+local function dialogs_shown()
+    local count = 0
+    for _, widget in ipairs(shown) do
+        if widget.title_text == "Choose score" then count = count + 1 end
+    end
+    return count
+end
 
 -- Per-file memory is independent and `nil` clears an entry (engine `auto`).
 assert(Settings.is_lily_path("a.ly") and Settings.is_lily_path("a.ILY"),
@@ -211,6 +229,11 @@ assert(candidates[1].label:find("Piece A", 1, true)
     and candidates[1].label:find("★", 1, true)
     and candidates[3].label:find("3 staves", 1, true),
     "labels are not readable: " .. candidates[1].label .. " / " .. candidates[3].label)
+-- Books are numbered from 1 like the candidates; the engine index stays 0-based.
+assert(candidates[1].label:find("book 1", 1, true)
+    and candidates[3].label:find("book 2", 1, true)
+    and candidates[1].book == "0" and candidates[3].book == "1",
+    "book labels are not 1-based: " .. candidates[1].label .. " / " .. candidates[3].label)
 print("OK: scores parsed index, recommendation, midi-only flag and readable label")
 
 local missing = Engine.scores("samples/one.ly")
@@ -260,9 +283,9 @@ local viewer = make_viewer("samples/choice.ly")
 local found = viewer:probe_score_choice()
 assert(found == 2 and viewer:has_score_choice() and viewer.ly_score == 0,
     "recommended candidate was not preselected")
-local before = #shown
-assert(viewer:show_score_dialog() and #shown == before + 1, "no choice dialog was shown")
-local radio = shown[#shown]
+local before = dialogs_shown()
+assert(viewer:show_score_dialog() and dialogs_shown() == before + 1, "no choice dialog was shown")
+local radio = last_radio
 assert(#radio.radio_buttons == 2 and radio.title_text == "Choose score",
     "dialog does not list the two engravable candidates")
 assert(radio.radio_buttons[1][1].checked == true
@@ -276,7 +299,7 @@ assert(Settings.get_ly_score(viewer.path) == 2 and Engine.ly_score() == 2,
     "the chosen candidate was not saved and sent to the engine")
 reset_log()
 viewer:show_score_dialog()
-radio = shown[#shown]
+radio = last_radio
 radio.cancel_callback()
 assert(Settings.get_ly_score(viewer.path) == 2, "Cancel changed the saved choice")
 print("OK: dialog lists the candidates, marks the recommendation and stores Apply only")
@@ -286,8 +309,8 @@ for _, path in ipairs({ "samples/one.ly", "samples/none.ly", "samples/score.abc"
     local v = make_viewer(path)
     reset_log()
     local count = v:probe_score_choice()
-    local dialogs = #shown
-    assert(v:show_score_dialog() == false and #shown == dialogs,
+    local dialogs = dialogs_shown()
+    assert(v:show_score_dialog() == false and dialogs_shown() == dialogs,
         "a dialog was offered for " .. path)
     assert(count <= 1 and not v:has_score_choice(),
         "choice was reported for " .. path)
@@ -303,10 +326,11 @@ print("OK: no dialog for one candidate, an old engine or a non-LilyPond file")
 -- saving it, so the question comes back next time the file is opened.
 Settings.save_ly_score("samples/choice.ly", 2)
 local remembered = make_viewer("samples/choice.ly")
-local dialogs = #shown
+local dialogs = dialogs_shown()
 reset_log()
 remembered:init()
-assert(#shown == dialogs, "a remembered score still opened the dialog")
+show_widget(remembered) -- UIManager:show fires the Show event
+assert(dialogs_shown() == dialogs, "a remembered score still opened the dialog")
 assert(not remembered.ly_choice_pending and remembered.ly_score == 2,
     "the remembered score was not used for the first open")
 assert(opens_preceded_by(read_log(), "set ly-score 2") == 1,
@@ -319,13 +343,18 @@ print("OK: a remembered score opens without a dialog")
 -- recommendation preselected. Cancel opens it without memorising anything.
 Settings.save_ly_score("samples/choice.ly", 7)
 local stale = make_viewer("samples/choice.ly")
-dialogs = #shown
+dialogs = dialogs_shown()
+show_order = {}
 reset_log()
 stale:init()
-assert(#shown == dialogs + 1 and stale.ly_choice_pending,
-    "a stale score choice did not open the dialog")
+assert(dialogs_shown() == dialogs and stale.ly_choice_pending,
+    "a stale score choice opened the dialog before the viewer was shown")
 assert(not read_log():find("open ", 1, true), "first open was not deferred")
-local radio = shown[#shown]
+show_widget(stale)
+assert(show_order[1] == "score_viewer" and show_order[2] == "Choose score",
+    "dialog was not stacked above the viewer: " .. table.concat(show_order, ", "))
+assert(dialogs_shown() == dialogs + 1, "a stale score choice did not open the dialog")
+radio = last_radio
 assert(radio.radio_buttons[1][1].checked == true
     and radio.radio_buttons[2][1].checked == false,
     "the recommendation was not preselected after a stale choice")
@@ -338,35 +367,45 @@ assert(Settings.get_ly_score(stale.path) == 7,
     "Cancel rewrote the stale score choice")
 print("OK: a stale choice asks again; Cancel engraves the recommendation without saving")
 
--- Nothing saved yet: same first-open flow, and the dialog returns next time.
+-- Nothing saved yet: the dialog waits for Show, so it is the last widget on
+-- the stack and receives taps and Back before the full-screen viewer.
 Settings.save_ly_score("samples/choice.ly", nil)
 local fresh = make_viewer("samples/choice.ly")
-dialogs = #shown
+dialogs = dialogs_shown()
+show_order = {}
 reset_log()
 fresh:init()
-assert(#shown == dialogs + 1 and fresh.ly_choice_pending,
-    "no remembered score did not open the dialog")
-radio = shown[#shown]
+assert(dialogs_shown() == dialogs and fresh.ly_choice_pending and fresh.awaiting_choice,
+    "no remembered score opened the dialog before the viewer was shown")
+assert(not read_log():find("open ", 1, true), "the score was engraved before the choice")
+show_widget(fresh)
+assert(show_order[1] == "score_viewer" and show_order[2] == "Choose score",
+    "dialog was not shown after the viewer: " .. table.concat(show_order, ", "))
+assert(dialogs_shown() == dialogs + 1, "no remembered score did not open the dialog")
+assert(fresh.pages == 0 and fresh.buffer == nil, "the viewer engraved before the answer")
+radio = last_radio
 assert(radio.radio_buttons[1][1].checked == true,
     "the recommendation was not preselected")
 radio.cancel_callback()
 assert(Settings.get_ly_score(fresh.path) == nil,
     "Cancel memorised the recommendation")
 assert(opens_preceded_by(read_log(), "set ly-score 0") == 1,
-    "Cancel did not open the recommendation")
+    "Cancel did not engrave the recommendation")
 local again = make_viewer("samples/choice.ly")
-dialogs = #shown
+dialogs = dialogs_shown()
 again:init()
-assert(#shown == dialogs + 1, "the dialog did not come back after Cancel")
-shown[#shown].cancel_callback()
-print("OK: Cancel with no choice engraves the recommendation and asks again next time")
+show_widget(again)
+assert(dialogs_shown() == dialogs + 1, "the dialog did not come back after Cancel")
+last_radio.cancel_callback()
+print("OK: the dialog is shown after the viewer; Cancel engraves without saving and asks again")
 
 -- Apply on the first open still stores the choice and opens only once.
 local applied = make_viewer("samples/choice.ly")
-dialogs = #shown
+dialogs = dialogs_shown()
 reset_log()
 applied:init()
-radio = shown[#shown]
+show_widget(applied)
+radio = last_radio
 radio.callback({ provider = 2 })
 assert(opens_preceded_by(read_log(), "set ly-score 2") == 1,
     "Apply did not engrave the chosen score exactly once")
@@ -377,13 +416,16 @@ print("OK: Apply on the first open saves the choice and engraves it once")
 -- The menu remains the way to rechoose, and its Cancel leaves the engraving
 -- and the remembered choice alone.
 local rechoose = make_viewer("samples/choice.ly")
-dialogs = #shown
+dialogs = dialogs_shown()
 reset_log()
 rechoose:init()
-assert(#shown == dialogs, "the menu viewer reopened the first-open dialog")
+show_widget(rechoose)
+assert(dialogs_shown() == dialogs, "the menu viewer reopened the first-open dialog")
+show_order = {}
 rechoose:show_score_dialog()
-assert(#shown == dialogs + 1, "the menu no longer offers Choose score…")
-radio = shown[#shown]
+assert(dialogs_shown() == dialogs + 1 and show_order[1] == "Choose score",
+    "the menu no longer offers Choose score… on top of the viewer")
+radio = last_radio
 assert(radio.radio_buttons[2][1].checked == true,
     "the remembered choice was not checked in the menu dialog")
 radio.cancel_callback()
@@ -398,6 +440,12 @@ with_choice:show_top_menu()
 local tab_texts = {}
 for _, item in ipairs(last_touch.tab_item_table[1]) do tab_texts[item.text] = item end
 assert(tab_texts["Choose score…"], "missing Choose score entry in the Score tab")
+show_order = {}
+dialogs = dialogs_shown()
+tab_texts["Choose score…"].callback()
+assert(dialogs_shown() == dialogs + 1 and show_order[1] == "Choose score",
+    "the Score tab entry did not show a dialog above the viewer")
+last_radio.cancel_callback()
 local without_choice = make_viewer("samples/one.ly")
 without_choice:probe_score_choice()
 assert(not without_choice:has_score_choice(), "one candidate still offers a choice")
@@ -414,6 +462,12 @@ end
 collect(root.score_viewer.sub_item_table)
 assert(plugin_texts["Choose score…"] and plugin_texts["Choose score…"].select_enabled_func(),
     "plugin menu entry is disabled while a choice exists")
+show_order = {}
+dialogs = dialogs_shown()
+plugin_texts["Choose score…"].callback()
+assert(dialogs_shown() == dialogs + 1 and show_order[1] == "Choose score",
+    "the plugin menu entry did not show a dialog above the viewer")
+last_radio.cancel_callback()
 Score.get_active_viewer = function() return without_choice end
 assert(not plugin_texts["Choose score…"].select_enabled_func(),
     "plugin menu entry stays enabled without a choice")

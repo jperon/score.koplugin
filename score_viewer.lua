@@ -106,10 +106,12 @@ do
     Score_engine.set_hide_empty(self.hide_empty)
     self:probe_score_choice()
     self.ly_choice_pending = false
+    self.awaiting_choice = false
+    self.choice_dialog = nil
     if self:has_score_choice() and not self.ly_score_saved then
       self.ly_choice_pending = true
+      self.awaiting_choice = true
       Score_engine.set_ly_score(self.ly_score)
-      self:show_score_dialog()
     else
       Score_engine.set_ly_score(self:has_score_choice() and self.ly_score or nil)
       self:open_current()
@@ -244,7 +246,10 @@ do
     if not (self:has_score_choice()) then
       return false
     end
-    Settings.show_score_dialog({
+    if self.choice_dialog then
+      return false
+    end
+    self.choice_dialog = Settings.show_score_dialog({
       path = self.path,
       candidates = self.score_choices,
       selected = self.ly_score,
@@ -257,10 +262,18 @@ do
     })
     return true
   end
+  _with_0.show_pending_score_dialog = function(self)
+    if not (self.ly_choice_pending and not self.choice_dialog) then
+      return false
+    end
+    return self:show_score_dialog()
+  end
   _with_0.apply_score_choice = function(self, index)
     if self.closed then
       return false
     end
+    self.choice_dialog = nil
+    self.awaiting_choice = false
     local choice = tonumber(index)
     local known = false
     local _list_0 = self.score_choices
@@ -289,6 +302,8 @@ do
     if self.closed then
       return false
     end
+    self.choice_dialog = nil
+    self.awaiting_choice = false
     if self.ly_choice_pending then
       self.ly_choice_pending = false
       self.ly_score = self.ly_recommended
@@ -706,6 +721,13 @@ do
     target:paintRect(x + 10, y + 40, self.w - 20, 90, Blitbuffer.COLOR_WHITE)
     return RenderText:renderUtf8Text(target, x + 20, y + 90, face, text, true, false, Blitbuffer.COLOR_BLACK)
   end
+  _with_0.draw_choice_message = function(self, target, x, y)
+    target:paintRect(x, y, self.w, self.h, Blitbuffer.COLOR_WHITE)
+    local face = Font:getFace("smallinfofont")
+    local text = _("Choose a score…")
+    local width = math.floor((RenderText:sizeUtf8Text(0, self.w, face, text, true)).x)
+    return RenderText:renderUtf8Text(target, x + math.floor((self.w - width) / 2), y + math.floor((self.h - face.size) / 2), face, text, true, false, Blitbuffer.COLOR_BLACK)
+  end
   _with_0.draw_scrollbar = function(self, target, x, y)
     if not (self.buffer and self.page_h and self.page_h > self.h) then
       return 
@@ -725,6 +747,9 @@ do
     end
     if y == nil then
       y = 0
+    end
+    if self.awaiting_choice then
+      return self:draw_choice_message(target, x, y)
     end
     if self.error then
       self:draw_error(target, x, y)
@@ -748,6 +773,7 @@ do
   end
   _with_0.onShow = function(self)
     UIManager:setDirty(self, "full")
+    self:show_pending_score_dialog()
     return true
   end
   _with_0.onSuspend = function(self)
@@ -814,6 +840,10 @@ do
       UIManager:unschedule(self.restore_task)
       self.restore_task = nil
     end
+    if self.choice_dialog then
+      UIManager:close(self.choice_dialog)
+      self.choice_dialog = nil
+    end
     if self.top_menu then
       self:close_top_menu()
     end
@@ -832,6 +862,9 @@ do
     return true
   end
   _with_0.onTap = function(self, _, g)
+    if self.awaiting_choice then
+      return true
+    end
     if self.needs_restore or self.error then
       return self:restore()
     end
@@ -869,6 +902,9 @@ do
     return self:in_menu_zone(x, y)
   end
   _with_0.onSwipe = function(self, _, g)
+    if self.awaiting_choice then
+      return true
+    end
     if self:menu_gesture(g) then
       return self:show_top_menu()
     end
@@ -885,6 +921,9 @@ do
     return true
   end
   _with_0.onHold = function(self, _, g)
+    if self.awaiting_choice then
+      return true
+    end
     if g and g.pos then
       local pos = g.pos
       local px = pos.x or pos[1]
@@ -899,7 +938,9 @@ do
     return self:onClose()
   end
   _with_0.onScoreMenu = function(self)
-    return self:show_top_menu()
+    if not (self.awaiting_choice) then
+      return self:show_top_menu()
+    end
   end
   _with_0.onScorePrev = function(self)
     return self:turn(-1)

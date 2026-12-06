@@ -575,8 +575,13 @@ parse_score_line = function(line)
     name = "Score " .. tostring(index + 1)
   end
   local details = { }
+  local book_number = tonumber(book)
+  if book_number then
+    book_number = book_number + 1
+  end
+  local book_label = book_number or book
   if book and book ~= "-" then
-    table.insert(details, "book " .. tostring(book))
+    table.insert(details, "book " .. tostring(book_label))
   end
   if staves then
     table.insert(details, tostring(staves) .. " staves")

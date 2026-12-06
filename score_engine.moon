@@ -437,7 +437,13 @@ parse_score_line = (line) ->
       break
   name = "Score #{index + 1}" unless name
   details = {}
-  table.insert details, "book #{book}" if book and book ~= "-"
+  -- The engine's book numbers start at 0, candidates and labels at 1. Keep
+  -- the raw `book` field (and, above all, `index`) untouched: only the label
+  -- shown in the dialog is renumbered.
+  book_number = tonumber book
+  book_number += 1 if book_number
+  book_label = book_number or book
+  table.insert details, "book #{book_label}" if book and book ~= "-"
   table.insert details, "#{staves} staves" if staves
   table.insert details, "★ recommended" if marker == "*"
   label = "#{index + 1}. #{name}"

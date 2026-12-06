@@ -112,10 +112,14 @@ Viewer = with InputContainer\extend
     -- it. An engine without `scores` simply offers no choice.
     @probe_score_choice!
     @ly_choice_pending = false
+    @awaiting_choice = false
+    @choice_dialog = nil
     if @has_score_choice! and not @ly_score_saved
       @ly_choice_pending = true
+      @awaiting_choice = true
       Score_engine.set_ly_score @ly_score
-      @show_score_dialog!
+      -- No dialog here: the viewer is constructed before score_main shows it.
+      -- onShow presents the choice once the full-screen viewer is on the stack.
     else
       -- Files without a real choice keep `auto`, as before.
       Score_engine.set_ly_score @has_score_choice! and @ly_score or nil
@@ -193,19 +197,31 @@ Viewer = with InputContainer\extend
 
   .show_score_dialog = =>
     return false unless @has_score_choice!
-    Settings.show_score_dialog
+    return false if @choice_dialog
+    @choice_dialog = Settings.show_score_dialog {
       path: @path
       candidates: @score_choices
       selected: @ly_score
       on_choice: (index) -> @apply_score_choice index
       on_cancel: -> @cancel_score_choice!
+    }
     true
+
+  -- The viewer is shown by score_main only after it has been constructed.
+  -- Asking from init would stack the dialog *below* the full-screen viewer,
+  -- which then swallowed every tap and Back key. onShow runs after UIManager
+  -- has put the viewer on the window stack, so the dialog now lands on top.
+  .show_pending_score_dialog = =>
+    return false unless @ly_choice_pending and not @choice_dialog
+    @show_score_dialog!
 
   -- Apply the chosen candidate. The engine setting is replayed by
   -- every open, including after a suspend or a crash, so no more work is
   -- needed here than storing it and reopening when a score was already shown.
   .apply_score_choice = (index) =>
     return false if @closed
+    @choice_dialog = nil
+    @awaiting_choice = false
     choice = tonumber index
     known = false
     for candidate in *@score_choices
@@ -228,6 +244,8 @@ Viewer = with InputContainer\extend
   -- remembered choice and the engraved page are left as they were.
   .cancel_score_choice = =>
     return false if @closed
+    @choice_dialog = nil
+    @awaiting_choice = false
     if @ly_choice_pending
       @ly_choice_pending = false
       @ly_score = @ly_recommended
@@ -601,6 +619,17 @@ Viewer = with InputContainer\extend
     RenderText\renderUtf8Text target, x + 20, y + 90, face, text,
       true, false, Blitbuffer.COLOR_BLACK
 
+  -- While the first-open dialog is up there is no engraved page yet: show a
+  -- quiet prompt instead of an empty black frame behind the dialog.
+  .draw_choice_message = (target, x, y) =>
+    target\paintRect x, y, @w, @h, Blitbuffer.COLOR_WHITE
+    face = Font\getFace "smallinfofont"
+    text = _("Choose a score…")
+    width = math.floor (RenderText\sizeUtf8Text 0, @w, face, text, true).x
+    RenderText\renderUtf8Text target, x + math.floor((@w - width) / 2),
+      y + math.floor((@h - face.size) / 2), face, text,
+      true, false, Blitbuffer.COLOR_BLACK
+
   -- Thin thumb on the far right edge, clear of the page number and the
   -- progress bar in the bottom band.
   .draw_scrollbar = (target, x, y) =>
@@ -616,6 +645,7 @@ Viewer = with InputContainer\extend
     target\paintRect left, y + top, width, thumb_h, Blitbuffer.COLOR_BLACK
 
   .paintTo = (target, x=0, y=0) =>
+    return @draw_choice_message target, x, y if @awaiting_choice
     if @error
       @draw_error target, x, y
       return
@@ -632,6 +662,7 @@ Viewer = with InputContainer\extend
 
   .onShow = =>
     UIManager\setDirty @, "full"
+    @show_pending_score_dialog!
     true
 
   -- A window-level widget receives broadcast Suspend/Resume events: stop the
@@ -691,6 +722,9 @@ Viewer = with InputContainer\extend
     if @restore_task
       UIManager\unschedule @restore_task
       @restore_task = nil
+    if @choice_dialog
+      UIManager\close @choice_dialog
+      @choice_dialog = nil
     @close_top_menu! if @top_menu
     @on_closed! if @on_closed
     @suspended = false
@@ -704,6 +738,7 @@ Viewer = with InputContainer\extend
     true
 
   .onTap = (_, g) =>
+    return true if @awaiting_choice
     return @restore! if @needs_restore or @error
     pos = g.pos
     px = pos.x or pos[1]
@@ -735,6 +770,7 @@ Viewer = with InputContainer\extend
     @in_menu_zone x, y
 
   .onSwipe = (_, g) =>
+    return true if @awaiting_choice
     return @show_top_menu! if @menu_gesture g
     switch g.direction
       when "west" then @turn 1
@@ -744,6 +780,7 @@ Viewer = with InputContainer\extend
     true
 
   .onHold = (_, g) =>
+    return true if @awaiting_choice
     -- A long press on a visible footer hides it. Settings are in the menu;
     -- a long press elsewhere does not open anything over the score.
     if g and g.pos
@@ -754,7 +791,7 @@ Viewer = with InputContainer\extend
     true
 
   .onScoreClose = => @onClose!
-  .onScoreMenu = => @show_top_menu!
+  .onScoreMenu = => @show_top_menu! unless @awaiting_choice
   .onScorePrev = => @turn(-1)
   .onScoreNext = => @turn 1
 
