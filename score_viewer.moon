@@ -11,7 +11,6 @@ Device = require "device"
 Font = require "ui/font"
 Geom = require "ui/geometry"
 GestureRange = require "ui/gesturerange"
-IconWidget = require "ui/widget/iconwidget"
 InfoMessage = require "ui/widget/infomessage"
 InputContainer = require "ui/widget/container/inputcontainer"
 RenderText = require "ui/rendertext"
@@ -25,17 +24,38 @@ Screen = Device.screen
 
 import max, min from math
 
-TOP_STRIP = 60       -- tap there to open the KOReader-style top menu
-ICON_SIZE = 32       -- settings icon, in device-independent pixels
-ICON_NAME = "appbar.settings"
-ICON_MARGIN = 14
-ICON_TAP_FACTOR = 1.5 -- tap zone is 1.5x the icon, centred on it
+-- KOReader's own menu tap zones, as ratios of the screen. They are read from
+-- G_defaults at runtime so a user who customised them in "Advanced settings"
+-- gets the same reach as in the reader. The fallbacks are KOReader's defaults.
+read_menu_zone = (key, fallback) ->
+  defaults = G_defaults
+  if type(defaults) == "table" and type(defaults.readSetting) == "function"
+    zone = defaults\readSetting key
+    return zone if type(zone) == "table" and zone.x and zone.y and zone.w and zone.h
+  -- Host-side tests (and older frontends without luadefaults) use the plain
+  -- defaults table; the runtime plugin always has G_defaults from reader.lua.
+  ok, builtin = pcall require, "defaults"
+  return builtin[key] if ok and type(builtin) == "table" and type(builtin[key]) == "table"
+  fallback
+
+menu_zones = ->
+  {
+    read_menu_zone "DTAP_ZONE_MENU", DEFAULT_MENU_ZONE
+    read_menu_zone "DTAP_ZONE_MENU_EXT", DEFAULT_MENU_ZONE_EXT
+  }
+
+DEFAULT_MENU_ZONE = {x: 0, y: 0, w: 1, h: 1 / 8}
+DEFAULT_MENU_ZONE_EXT = {x: 1 / 4, y: 0, w: 2 / 4, h: 1 / 5}
+FOOTER_MARGIN = 14   -- left/right inset of the location text and progress bar
 SCROLLBAR_WIDTH = 3
 SCROLLBAR_MIN_THUMB = 30
 BAR_HEIGHT = 3          -- progress bar thickness, in device-independent pixels
 
 Viewer = with InputContainer\extend
   name: "score_viewer"
+
+  -- Kept as a method so a rotation or a test can reread the user's zones.
+  .read_menu_zones = => menu_zones!
   -- Not modal: UIManager stacks a newly shown widget above the topmost
   -- *non-modal* window (uimanager.lua:241-254). A modal viewer would bury the
   -- history/collection menus opened from the general tab underneath it. This
@@ -44,6 +64,7 @@ Viewer = with InputContainer\extend
   covers_fullscreen: true
 
   .init = =>
+    @menu_zones = @read_menu_zones!
     -- Remember KOReader's own rotation before applying the one saved for the
     -- viewer; onClose puts it back. An unset setting leaves the screen alone.
     @original_rotation = Screen\getRotationMode!
@@ -72,6 +93,7 @@ Viewer = with InputContainer\extend
     -- keeps them).
     @part_sizes = Settings.get_part_sizes @path
     @overlap = Settings.get_overlap!
+    @hide_empty = Settings.get_hide_empty!
     @footer_visible = Settings.get_footer_visible!
     @measure_first = nil
     @measure_last = nil
@@ -81,6 +103,7 @@ Viewer = with InputContainer\extend
     Score_engine.set_sizes Settings.note_factor!, Settings.text_factor!
     Score_engine.set_part_sizes @part_sizes
     Score_engine.set_overlap @overlap
+    Score_engine.set_hide_empty @hide_empty
 
     pages, err = Score_engine.open @path, @w, @h
     if pages
@@ -100,6 +123,8 @@ Viewer = with InputContainer\extend
         ScoreClose: {{Device.input.group.Back}}
         ScorePrev: {{Device.input.group.PgBack}}
         ScoreNext: {{Device.input.group.PgFwd}}
+      menu_group = Device.input.group.Menu
+      @key_events.ScoreMenu = {{menu_group}} if menu_group
 
   -- Keeps the viewer geometry in step with the screen. Called on open, after
   -- a rotation and on resume, so a restore always uses the current dimensions.
@@ -172,11 +197,10 @@ Viewer = with InputContainer\extend
     UIManager\setDirty @, @refresh_mode
     true
 
-  -- Height reserved at the bottom of the screen for the location, the
-  -- settings icon, so the last staff of a tall page never hides under them.
+  -- Height reserved at the bottom of the screen for the location text and the
+  -- progress bar, so the last staff of a tall page never hides under them.
   .footer_height = =>
-    size = max Screen\scaleBySize(ICON_SIZE), Font\getFace("smallinfofont").size
-    size + ICON_MARGIN
+    Font\getFace("smallinfofont").size + FOOTER_MARGIN
 
   -- How far a page taller than the screen may scroll: its own overflow plus
   -- the footer, so its last row can clear that footer.
@@ -228,6 +252,7 @@ Viewer = with InputContainer\extend
     Score_engine.set_sizes @note_scale / 100 * Settings.BASE_NOTE_SCALE, @text_scale / 100
     Score_engine.set_part_sizes @part_sizes
     Score_engine.set_overlap @overlap
+    Score_engine.set_hide_empty @hide_empty
     pages, err = Score_engine.open @path, @open_w, @open_h
     unless pages
       @error = err or _("Cannot open this score")
@@ -255,32 +280,45 @@ Viewer = with InputContainer\extend
     UIManager\setDirty nil, "full"
     true
 
-  -- Both sizes live in one shared modal dialog (score_settings.show_dialog).
-  -- Applying it reopens the score, so the page reflects the new setting
-  -- immediately and stays visible behind the dialog. The extra "Part sizes…"
-  -- button is offered only while a score is open.
-  .show_size_dialog = =>
+  -- Menu changes are written to G_reader_settings by score_settings; the
+  -- viewer then reloads all of them. "layout" re-engraves the open page, which
+  -- also applies hide-empty, sizes and overlap; "visual" only repaints the
+  -- footer. A suspended viewer keeps its page and the engine replays the new
+  -- values when it is restored.
+  .onScoreSettingsChanged = (reason) =>
+    @note_scale = Settings.get Settings.NOTE_KEY
+    @text_scale = Settings.get Settings.TEXT_KEY
+    @overlap = Settings.get_overlap!
+    @hide_empty = Settings.get_hide_empty!
+    @footer_visible = Settings.get_footer_visible!
+    if @suspended
+      -- Keep the engine's next-open values in step; resume will reopen with
+      -- them, without waking the child just to change a setting.
+      Score_engine.set_sizes @note_scale / 100 * Settings.BASE_NOTE_SCALE, @text_scale / 100
+      Score_engine.set_part_sizes @part_sizes
+      Score_engine.set_overlap @overlap
+      Score_engine.set_hide_empty @hide_empty
+      return true
+    if reason == "visual"
+      UIManager\setDirty @, "ui"
+      return true
+    @reopen!
+    true
+
+  .set_part_sizes = (sizes) =>
+    @part_sizes = sizes
+    Score_engine.set_part_sizes sizes
+    @apply_sizes!
+
+  -- Part sizes need the part list from the engine, so they only appear while
+  -- a score is open. The dialog itself lives in score_settings, like the menu.
+  .show_parts_dialog = =>
+    return false unless @path and #@parts > 0
     viewer = @
-    on_apply = (note, text) ->
-      viewer.note_scale = note
-      viewer.text_scale = text
-      viewer\apply_sizes!
-    on_part_sizes = (sizes) ->
-      viewer.part_sizes = sizes
-      viewer\apply_sizes!
-    part_ctx = {
+    Settings.show_parts_dialog
       path: @path
       parts: @parts
-      on_sizes: on_part_sizes
-    }
-    rotate_ctx = {on_rotate: -> viewer\rotate_view!}
-    -- Plain callback from the overlap SpinWidget: it receives the value only.
-    overlap_ctx = {on_overlap: (value) ->
-      viewer.overlap = value
-      viewer\apply_sizes!
-    }
-    @size_dialog = Settings.show_dialog on_apply, (-> @size_dialog = nil),
-      part_ctx, rotate_ctx, overlap_ctx
+      on_sizes: (sizes) -> viewer\set_part_sizes sizes
     true
 
   -- The general menu tab is KOReader's own "main" tab, taken from the UI that
@@ -304,13 +342,25 @@ Viewer = with InputContainer\extend
   .show_top_menu = =>
     return true if @top_menu
     viewer = @
+    -- Same settings as the plugin's main-menu entry, plus the two entries
+    -- that need an open score. Available through the top strip, the Menu key
+    -- and the usual KOReader menu gesture, without leaving the score.
+    score_tab = {
+      icon: "appbar.settings"
+      text: _("Score")
+    }
+    for item in *Settings.menu_items (reason) -> viewer\onScoreSettingsChanged reason
+      table.insert score_tab, item
+    table.insert score_tab, {
+      text: _("Part sizes…")
+      callback: -> viewer\show_parts_dialog!
+    }
+    table.insert score_tab, {
+      text: _("Rotate 90°")
+      callback: -> viewer\rotate_view!
+    }
     tab_item_table = {
-      {
-        icon: "appbar.settings"
-        text: _("Score")
-        {text: _("Note and text size…"), callback: -> viewer\show_size_dialog!}
-        {text: _("Show/hide position bar"), callback: -> viewer\toggle_footer!}
-      }
+      score_tab
       {
         icon: "appbar.filebrowser"
         text: _("File manager")
@@ -367,45 +417,27 @@ Viewer = with InputContainer\extend
     UIManager\setDirty @, @refresh_mode
     true
 
-  .get_settings_icon = =>
-    unless @settings_icon
-      @settings_icon = IconWidget\new
-        icon: ICON_NAME
-        width: Screen\scaleBySize ICON_SIZE
-        height: Screen\scaleBySize ICON_SIZE
-    @settings_icon
-
-  -- Icon size and position, shared by paintTo and the tap hit test.
-  .icon_dimen = =>
-    size = Screen\scaleBySize ICON_SIZE
-    Geom\new
-      x: @w - size - ICON_MARGIN
-      y: @h - size - ICON_MARGIN
-      w: size
-      h: size
-
   .indicator_text = =>
     if @measure_first and @measure_total
       "#{@measure_first} / #{@measure_total}"
     else
       "#{@page + 1} / #{@pages}"
 
-  -- Geometry of the slim bar between the location text and the settings icon.
-  -- Shared by paintTo and by the tap hit test, so a tap at x on the bar always
-  -- maps to the same ratio the user sees painted.
+  -- Geometry of the slim bar to the right of the location text. Shared by
+  -- paintTo and by the tap hit test, so a tap at x on the bar always maps to
+  -- the same ratio the user sees painted.
   .bar_dimen = (x=0, y=0) =>
     face = Font\getFace "smallinfofont"
     width = math.floor (RenderText\sizeUtf8Text 0, @w, face,
       @indicator_text!, true).x
-    icon = @icon_dimen!
-    left = math.floor x + width + 2 * ICON_MARGIN + 5
-    right = math.floor x + icon.x - ICON_MARGIN
+    left = math.floor x + width + 2 * FOOTER_MARGIN + 5
+    right = math.floor x + @w - FOOTER_MARGIN
     bar_w = right - left
     return nil if bar_w < 8
     bar_h = max 2, Screen\scaleBySize(BAR_HEIGHT)
     Geom\new {
       x: left
-      y: math.floor(y + icon.y + icon.h / 2 - bar_h / 2)
+      y: math.floor(y + @h - FOOTER_MARGIN - bar_h / 2)
       w: bar_w
       h: bar_h
     }
@@ -414,14 +446,11 @@ Viewer = with InputContainer\extend
     face = Font\getFace "smallinfofont"
     text = @indicator_text!
     width = math.floor (RenderText\sizeUtf8Text 0, @w, face, text, true).x
-    left = x + ICON_MARGIN
-    top = y + @h - face.size - ICON_MARGIN
+    left = x + FOOTER_MARGIN
+    top = y + @h - face.size - FOOTER_MARGIN
     target\paintRect left - 5, top - 3, width + 10, face.size + 8, Blitbuffer.COLOR_WHITE
     RenderText\renderUtf8Text target, left, top + face.size, face, text,
       true, false, Blitbuffer.COLOR_BLACK
-    icon = @get_settings_icon!
-    dimen = @icon_dimen!
-    icon\paintTo target, x + dimen.x, y + dimen.y
     rect = @bar_dimen x, y
     return unless rect
     fraction = 0
@@ -441,12 +470,18 @@ Viewer = with InputContainer\extend
       target\paintRect rect.x + 1, rect.y + 1, fill_w, rect.h - 2,
         Blitbuffer.COLOR_DARK_GRAY
 
-  .in_icon_zone = (px, py) =>
-    dimen = @icon_dimen!
-    half = dimen.w * ICON_TAP_FACTOR / 2
-    cx = dimen.x + dimen.w / 2
-    cy = dimen.y + dimen.h / 2
-    math.abs(px - cx) <= half and math.abs(py - cy) <= half
+  -- KOReader's menu tap zones, in screen ratios. `DTAP_ZONE_MENU` is the wide
+  -- top band, `DTAP_ZONE_MENU_EXT` a taller central extension; both come from
+  -- G_defaults so customised zones keep their usual reach.
+  .in_menu_zone = (px, py) =>
+    return false unless px ~= nil and py ~= nil
+    for zone in *@menu_zones
+      left = zone.x * @w
+      top = zone.y * @h
+      right = left + zone.w * @w
+      bottom = top + zone.h * @h
+      return true if px >= left and px < right and py >= top and py < bottom
+    false
 
   .in_footer_zone = (px, py) =>
     py >= @h - @footer_height!
@@ -465,8 +500,8 @@ Viewer = with InputContainer\extend
     RenderText\renderUtf8Text target, x + 20, y + 90, face, text,
       true, false, Blitbuffer.COLOR_BLACK
 
-  -- Thin thumb on the far right edge, clear of the settings icon (which ends
-  -- at @w - ICON_MARGIN) and of the page number in the bottom-left corner.
+  -- Thin thumb on the far right edge, clear of the page number and the
+  -- progress bar in the bottom band.
   .draw_scrollbar = (target, x, y) =>
     return unless @buffer and @page_h and @page_h > @h
     width = max 2, Screen\scaleBySize SCROLLBAR_WIDTH
@@ -555,17 +590,12 @@ Viewer = with InputContainer\extend
       UIManager\unschedule @restore_task
       @restore_task = nil
     @close_top_menu! if @top_menu
-    if @size_dialog
-      UIManager\close @size_dialog
-      @size_dialog = nil
+    @on_closed! if @on_closed
     @suspended = false
     @needs_restore = false
     if @buffer
       @buffer\free!
       @buffer = nil
-    if @settings_icon
-      @settings_icon\free!
-      @settings_icon = nil
     Score_engine.close!
     UIManager\setDirty nil, "full"
     collectgarbage!
@@ -576,16 +606,13 @@ Viewer = with InputContainer\extend
     pos = g.pos
     px = pos.x or pos[1]
     py = pos.y or pos[2]
-    if @footer_visible and @pages > 0 and @in_icon_zone px, py
-      @show_size_dialog!
-      return true
-    if py < TOP_STRIP
+    if @in_menu_zone px, py
       @show_top_menu!
       return true
     if @in_footer_zone px, py
       -- Hidden: a short tap brings the whole footer back. Visible: the band
       -- is a progress bar and a tap there navigates (outside the bar clamps
-      -- to the nearest end). The settings icon keeps its own tap zone.
+      -- to the nearest end). All settings now live in the top menu.
       return @toggle_footer! unless @footer_visible
       rect = @bar_dimen!
       ratio = 0
@@ -596,7 +623,17 @@ Viewer = with InputContainer\extend
     return @turn(-1) if px < @w / 2
     @turn 1
 
+  -- KOReader's usual menu gesture: a swipe down starting inside either menu
+  -- zone, not just a narrow fixed strip.
+  .menu_gesture = (g) =>
+    return false unless g and g.direction == "south" and g.start_pos
+    pos = g.start_pos
+    x = pos.x or pos[1]
+    y = pos.y or pos[2]
+    @in_menu_zone x, y
+
   .onSwipe = (_, g) =>
+    return @show_top_menu! if @menu_gesture g
     switch g.direction
       when "west" then @turn 1
       when "east" then @turn(-1)
@@ -605,17 +642,17 @@ Viewer = with InputContainer\extend
     true
 
   .onHold = (_, g) =>
-    -- A long press on a visible footer hides it; elsewhere (and on a hidden
-    -- footer) it still opens the settings dialog.
+    -- A long press on a visible footer hides it. Settings are in the menu;
+    -- a long press elsewhere does not open anything over the score.
     if g and g.pos
       pos = g.pos
       px = pos.x or pos[1]
       py = pos.y or pos[2]
       return @toggle_footer! if @footer_visible and @in_footer_zone px, py
-    @show_size_dialog!
     true
 
   .onScoreClose = => @onClose!
+  .onScoreMenu = => @show_top_menu!
   .onScorePrev = => @turn(-1)
   .onScoreNext = => @turn 1
 

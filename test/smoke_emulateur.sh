@@ -204,7 +204,6 @@ local function band_point(viewer)
   local top = viewer.h - viewer:footer_height()
   return tap_point_where(function(gx, gy)
     return gx >= 10 and gx <= viewer.w - 10 and gy >= top + 5 and gy <= viewer.h - 5
-      and not viewer:in_icon_zone(gx, gy)
   end)
 end
 
@@ -215,7 +214,6 @@ local function bar_point(viewer, ratio)
   local ty = rect.y + rect.h / 2
   return tap_point_where(function(gx, gy)
     return math.abs(gx - tx) <= 8 and math.abs(gy - ty) <= 8
-      and not viewer:in_icon_zone(gx, gy)
   end)
 end
 
@@ -378,42 +376,73 @@ local function write_footer_state(viewer, path)
   end
 end
 
--- Ouvre le dialogue du visualiseur et appuie sur son bouton de rotation :
--- même callback que celui du tap, sans dépendre des coordonnées du dialogue.
-local function rotate_via_dialog(viewer)
-  local before = viewer_state(viewer)
-  viewer:show_size_dialog()
-  local dlg = viewer.size_dialog
+-- Les réglages ne sont plus dans un dialogue privé : on appelle les entrées
+-- du menu, comme le ferait un tap dans l'onglet Score.
+local function menu_item(viewer, text)
+  viewer:show_top_menu()
+  local found = nil
+  local menu = viewer.top_menu
+  if menu and menu.tab_item_table and menu.tab_item_table[1] then
+    for _, item in ipairs(menu.tab_item_table[1]) do
+      if item.text == text then found = item break end
+    end
+  end
+  return found, menu
+end
+
+local function call_menu_item(viewer, text)
+  local item, menu = menu_item(viewer, text)
   local clicked = false
-  local buttons = dlg and dlg.button_table and dlg.button_table.buttons
+  if item and item.callback then
+    item.callback()
+    clicked = true
+  end
+  if menu then viewer:close_top_menu() end
+  return clicked
+end
+
+local function active_spin()
+  for i = #UIManager._window_stack, 1, -1 do
+    local w = UIManager._window_stack[i].widget
+    if w and w.spin_frame and w.value_widget then return w end
+  end
+end
+
+local function apply_spin(spin, value)
+  if not spin then return false end
+  spin.value_widget.value = value
+  local buttons
+  for _, child in ipairs(spin.vgroup or {}) do
+    if child.buttons then buttons = child break end
+    if child[1] and child[1].buttons then buttons = child[1] break end
+  end
   if buttons then
-    for _, row in ipairs(buttons) do
+    for _, row in ipairs(buttons.buttons) do
       for _, cell in ipairs(row) do
-        if type(cell.text) == "string" and cell.text:find("Rotate", 1, true)
-          and cell.callback then
+        if cell.text == spin.ok_text and cell.callback then
           cell.callback()
-          clicked = true
-          break
+          return true
         end
       end
     end
   end
+  return false
+end
+
+local function rotate_via_dialog(viewer)
+  local before = viewer_state(viewer)
+  local clicked = call_menu_item(viewer, "Rotate 90°")
   local f = io.open(ctrl .. "/rotation_state", "w")
   if f then
     f:write(before, "|", viewer_state(viewer), "|",
       clicked and "clicked" or "missing", "\n")
     f:close()
   end
-  if dlg then dlg:onClose() end
 end
 
--- Ouvre le dialogue, presse son bouton "Overlap:", règle le spin à 1 avec son
--- bouton Apply, puis note le nombre de pages avant/après réouverture.
+-- Le recouvrement n'ajoute de page qu'avec des notes un peu plus grandes ; on
+-- repart d'un état connu sans changer le réglage sauvegardé des tailles.
 local function overlap_via_dialog(viewer)
-  -- Le recouvrement n'ajoute de page que sur la mise en page large, et seulement
-  -- avec des notes un peu plus grandes que le défaut du sample ; l'émulateur peut
-  -- démarrer dans les deux orientations et garder le réglage d'une exécution précédente.
-  -- On repart d'un état connu, sans modifier le réglage sauvegardé de l'échelle.
   if viewer.w < viewer.h then viewer:rotate_view() end
   local saved_note = viewer.note_scale
   viewer.note_scale = 130
@@ -421,53 +450,9 @@ local function overlap_via_dialog(viewer)
   viewer.overlap = 0
   viewer:apply_sizes()
   local before = viewer.pages or -1
-  viewer:show_size_dialog()
-  local dlg = viewer.size_dialog
-  local clicked = false
-  local buttons = dlg and dlg.button_table and dlg.button_table.buttons
-  if buttons then
-    for _, row in ipairs(buttons) do
-      for _, cell in ipairs(row) do
-        if type(cell.text) == "string" and cell.text:find("Overlap:", 1, true)
-          and cell.callback then
-          cell.callback()
-          clicked = true
-          break
-        end
-      end
-    end
-  end
-  local applied = false
-  local spin
-  for i = #UIManager._window_stack, 1, -1 do
-    local w = UIManager._window_stack[i].widget
-    if w and w.spin_frame and w.value_widget then spin = w break end
-  end
-  if spin then
-    spin.value_widget.value = 1
-    local buttons
-    for _, child in ipairs(spin.vgroup or {}) do
-      if child.buttons then
-        buttons = child
-        break
-      end
-      if child[1] and child[1].buttons then
-        buttons = child[1]
-        break
-      end
-    end
-    if buttons then
-      for _, row in ipairs(buttons.buttons) do
-        for _, cell in ipairs(row) do
-          if cell.text == spin.ok_text and cell.callback then
-            cell.callback()
-            applied = true
-            break
-          end
-        end
-      end
-    end
-  end
+  local clicked = call_menu_item(viewer, "Overlapping systems…")
+  local spin = active_spin()
+  local applied = apply_spin(spin, 1)
   local f = io.open(ctrl .. "/overlap_state", "w")
   if f then
     f:write(string.format("%s %s %s w=%s h=%s note=%s ov=%s saved=%s spin=%s\n",
@@ -480,56 +465,30 @@ local function overlap_via_dialog(viewer)
   end
   viewer.note_scale = saved_note
   viewer:apply_sizes()
-  if dlg then dlg:onClose() end
 end
 
--- Presse le bouton « Apply » du dialogue, exactement comme un tap le ferait.
-local function click_apply(dlg)
-  local buttons = dlg and dlg.button_table and dlg.button_table.buttons
-  if buttons then
-    for _, row in ipairs(buttons) do
-      for _, cell in ipairs(row) do
-        if cell.text == "Apply" and cell.callback then
-          cell.callback()
-          return true
-        end
-      end
-    end
-  end
-  return false
+-- Deux SpinWidget de menu (notes puis textes) : le second reçoit l'état
+-- après la première regravure, comme les deux champs du dialogue autrefois.
+local function set_sizes(key, value, viewer)
+  Settings.show_size_spin(key, function(reason)
+    viewer:onScoreSettingsChanged(reason)
+  end)
+  return apply_spin(active_spin(), value)
 end
 
--- Change un sélecteur via son widget, comme la saisie utilisateur du
--- NumberPickerWidget : value puis update(), ce qui appelle son callback et
--- reconstruit le dialogue (les widgets sont donc relus à chaque fois).
-local function set_picker(dlg, side, value)
-  local picker = side == "left" and dlg.left_widget or dlg.right_widget
-  if not picker then return false end
-  picker.value = value
-  picker:update()
-  picker = side == "left" and dlg.left_widget or dlg.right_widget
-  return picker ~= nil and picker:getValue() == value
-end
-
--- Ouvre le dialogue du visualiseur, règle notes/texte à 60/60, presse Apply,
--- puis écrit l'état observé. Apply laisse le dialogue ouvert : on remet 100/100
--- par le même bouton avant de le fermer, pour ne pas polluer les autres étapes.
 local function sizes_via_dialog(viewer)
   local before_pages = viewer.pages or -1
   local before_h = viewer.page_h or -1
   local before_buffer = viewer.buffer
-  viewer:show_size_dialog()
-  local dlg = viewer.size_dialog
-  local left_ok = set_picker(dlg, "left", 60)
-  local right_ok = set_picker(dlg, "right", 60)
-  local clicked = click_apply(dlg)
+  local left_ok = set_sizes(Settings.NOTE_KEY, 60, viewer)
+  local right_ok = set_sizes(Settings.TEXT_KEY, 60, viewer)
   local f = io.open(ctrl .. "/sizes_state", "w")
   if f then
     f:write(string.format(
       "clicked=%s left=%s right=%s saved=%s/%s scales=%s/%s pages=%s/%s heights=%s/%s reengraved=%s\n",
-      tostring(clicked and left_ok and right_ok),
-      tostring(dlg.left_widget and dlg.left_widget:getValue() or -1),
-      tostring(dlg.right_widget and dlg.right_widget:getValue() or -1),
+      tostring(left_ok and right_ok),
+      tostring(G_reader_settings:readSetting(Settings.NOTE_KEY)),
+      tostring(G_reader_settings:readSetting(Settings.TEXT_KEY)),
       tostring(G_reader_settings:readSetting(Settings.NOTE_KEY)),
       tostring(G_reader_settings:readSetting(Settings.TEXT_KEY)),
       tostring(viewer.note_scale), tostring(viewer.text_scale),
@@ -539,10 +498,8 @@ local function sizes_via_dialog(viewer)
         and viewer.buffer ~= before_buffer)))
     f:close()
   end
-  set_picker(dlg, "left", 100)
-  set_picker(dlg, "right", 100)
-  click_apply(dlg)
-  if dlg then dlg:onClose() end
+  set_sizes(Settings.NOTE_KEY, 100, viewer)
+  set_sizes(Settings.TEXT_KEY, 100, viewer)
 end
 
 -- Point à toucher pour ouvrir la première entrée de l'historique, dans le
@@ -599,7 +556,7 @@ function Test:init()
           if viewer then sizes_via_dialog(viewer) end
         elseif name == "dialog" then
           local viewer = find_viewer()
-          if viewer then viewer:show_size_dialog() end
+          if viewer then viewer:show_top_menu() end
         elseif name == "topmenu_state" then
           local viewer = find_viewer() or last_viewer
           if viewer then write_top_menu_state(viewer, ctrl .. "/topmenu_state_out") end
@@ -912,8 +869,8 @@ run_step() {
       import -window root "$OUT/dialog.png"
       ;;
     rotate)
-      # Le plugin de test ouvre le dialogue du visualiseur, appuie sur le
-      # bouton de rotation et écrit l'état avant/après (voir viewer_state).
+      # Le plugin de test ouvre l'onglet Score, appuie sur
+      # « Rotate 90° » et écrit l'état avant/après (voir viewer_state).
       rm -f "$CTRL/rotation_state"
       touch "$CTRL/rotate"
       sleep 4
@@ -946,7 +903,7 @@ run_step() {
       import -window root "$OUT/rotation.png"
       ;;
     overlap)
-      # Le plugin de test presse le bouton "Overlap:" du dialogue, applique 1
+      # Le plugin de test ouvre « Overlapping systems… » dans le menu, applique 1
       # dans le SpinWidget et écrit les nombres de pages avant/après.
       rm -f "$CTRL/overlap_state"
       touch "$CTRL/overlap"
