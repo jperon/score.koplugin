@@ -4,9 +4,12 @@
 # Usage:
 #   tools/build-scoretk.sh kobo|android|all
 #
-# kobo    -> bin/scoretk-engrave-serve (static musl, Kobo only)
-# android -> lib/arm64-v8a/libscoretk_ffi.so, lib/armeabi-v7a/libscoretk_ffi.so
+# kobo    -> bin/linux-armv7/scoretk-engrave-serve (static musl, current Kobo)
+# android -> lib/<abi>/libscoretk_ffi.so for the ABIs the scoretk script builds
 # all     -> both
+#
+# The plugin selects bin/linux-<arch>/ at runtime from `uname -m`, and
+# lib/<abi>/ from android.abi (then uname -m, then LuaJIT's arch).
 #
 # The scoretk scripts choose their own toolchains (musl target for Kobo, NDK
 # through `nix develop .#android` for Android). Everything is started at the
@@ -42,14 +45,17 @@ build_kobo() {
     (cd "$SCORETK" && run_low_priority scripts/build-engrave-serve-kobo.sh)
     local server="$SCORETK/target/armv7-unknown-linux-musleabihf/kobo/scoretk-engrave-serve"
     [ -x "$server" ] || { echo "server not found: $server" >&2; exit 1; }
-    mkdir -p "$SCRIPT_DIR/bin"
-    cp -f "$server" "$SCRIPT_DIR/bin/scoretk-engrave-serve"
-    chmod 755 "$SCRIPT_DIR/bin/scoretk-engrave-serve"
-    echo "== installed $SCRIPT_DIR/bin/scoretk-engrave-serve"
-    file "$SCRIPT_DIR/bin/scoretk-engrave-serve"
+    mkdir -p "$SCRIPT_DIR/bin/linux-armv7"
+    cp -f "$server" "$SCRIPT_DIR/bin/linux-armv7/scoretk-engrave-serve"
+    chmod 755 "$SCRIPT_DIR/bin/linux-armv7/scoretk-engrave-serve"
+    echo "== installed $SCRIPT_DIR/bin/linux-armv7/scoretk-engrave-serve"
+    file "$SCRIPT_DIR/bin/linux-armv7/scoretk-engrave-serve"
 }
 
 build_android() {
+    # scoretk's script currently emits arm64-v8a and armeabi-v7a only. The
+    # x86 and x86_64 outputs require extending that script in scoretk itself;
+    # this plugin script does not patch the submodule.
     echo "== building Android FFI libraries"
     (cd "$SCORETK" && run_low_priority scripts/build-ffi-android.sh)
     local abi lib
