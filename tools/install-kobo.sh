@@ -18,7 +18,7 @@ if [ -z "${DEST}" ]; then
     echo "ERROR: missing DEST (usage: tools/install-kobo.sh DEST [SERVER])" >&2
     exit 1
 fi
-SRC_SERVER=${2:-${SCORETK_ENGRAVE_SERVE_KOBO:-}}
+SRC_SERVER=${2:-${SCORETK_ENGRAVE_SERVE_KOBO:-$PLUGIN_DIR/bin/linux-armv7/scoretk-engrave-serve}}
 if [ -z "${SRC_SERVER}" ]; then
     echo "ERROR: missing engraving server: pass it as second argument or set SCORETK_ENGRAVE_SERVE_KOBO" >&2
     exit 1
@@ -47,15 +47,15 @@ case "${DEST}/" in
 esac
 
 echo "== deploying to ${DEST}"
-mkdir -p "${DEST}/bin"
+mkdir -p "${DEST}/bin/linux-armv7"
 # The loader needs the .moon sources, their fingerprint sidecars and the
 # embedded compiler as a fallback when a committed .lua is stale or missing.
 cp -f "${PLUGIN_DIR}"/*.lua "${PLUGIN_DIR}"/*.moon \
       "${PLUGIN_DIR}"/*.lua.sha256 "${DEST}/"
 rm -rf "${DEST}/moonscript"
 cp -R "${PLUGIN_DIR}/moonscript" "${DEST}/"
-cp -f "${SRC_SERVER}" "${DEST}/bin/scoretk-engrave-serve"
-chmod 755 "${DEST}/bin/scoretk-engrave-serve"
+cp -f "${SRC_SERVER}" "${DEST}/bin/linux-armv7/scoretk-engrave-serve"
+chmod 755 "${DEST}/bin/linux-armv7/scoretk-engrave-serve"
 
 # Re-check the produced tree: a truncated copy must not reach the device.
 for file in main.lua score_main.lua score_main.moon score_main.lua.sha256 \
@@ -63,14 +63,14 @@ for file in main.lua score_main.lua score_main.moon score_main.lua.sha256 \
             score_settings.lua score_settings.lua.sha256 \
             score_viewer.lua score_viewer.lua.sha256 \
             moonscript.lua moonscript/init.lua moonscript/parse/slow.lua \
-            _meta.lua bin/scoretk-engrave-serve; do
+            _meta.lua bin/linux-armv7/scoretk-engrave-serve; do
     if [ ! -s "${DEST}/${file}" ]; then
         echo "ERROR: deployment is incomplete: ${DEST}/${file} missing or empty" >&2
         exit 1
     fi
 done
-if [ ! -x "${DEST}/bin/scoretk-engrave-serve" ]; then
-    echo "ERROR: ${DEST}/bin/scoretk-engrave-serve is not executable" >&2
+if [ ! -x "${DEST}/bin/linux-armv7/scoretk-engrave-serve" ]; then
+    echo "ERROR: ${DEST}/bin/linux-armv7/scoretk-engrave-serve is not executable" >&2
     exit 1
 fi
 

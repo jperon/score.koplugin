@@ -4,9 +4,12 @@ Affiche des partitions en gravant chaque page dans un unique tampon gris 8 bits
 (`Blitbuffer`, `w × h` octets, 0 = noir), sans SVG, sans PNG et sans cache de
 pages. La mise en page tourne dans un **processus musl statique** séparé,
 `scoretk-engrave-serve`, gardé vivant tant qu'une partition est ouverte : toute
-la mémoire de gravure revient au système quand il s'arrête. L'appareil cible
-(Kobo Mini : glibc 2.11.1, noyau 2.6.35) ne peut pas charger une bibliothèque
-Rust dans KOReader.
+la mémoire de gravure revient au système quand il s'arrête. Sur Linux (Kobo
+Mini : glibc 2.11.1, noyau 2.6.35), le graveur est l'exécutable musl statique
+choisi par `uname -m` dans `bin/linux-<arch>/`. Sous Android, le même protocole
+est servi dans le fils par `libscoretk_ffi.so` (`lib/<abi>/`), chargé depuis une
+copie privée de l'application : `/sdcard` est monté en `noexec` et le seccomp
+interdit `memfd_create`.
 
 Formats lus : `.mscz`, `.mscx`, `.musicxml`, `.xml`, `.mxl`, `.mei`, `.abc`,
 `.ly`, `.mid`, `.midi`, `.gabc`.
@@ -123,23 +126,39 @@ du serveur de gravure.
 
 ## Installation et construction
 
-Copier le plugin dans `koreader/plugins/score.koplugin/` et placer l'exécutable
-**ARM statique** ici :
+Copier le plugin dans `koreader/plugins/score.koplugin/`. Sur Linux, l'exécutable
+musl statique est rangé par architecture :
 
 ```
-koreader/plugins/score.koplugin/bin/scoretk-engrave-serve
+koreader/plugins/score.koplugin/bin/linux-armv7/scoretk-engrave-serve   # Kobo
+koreader/plugins/score.koplugin/bin/linux-aarch64/scoretk-engrave-serve
+koreader/plugins/score.koplugin/bin/linux-x86_64/scoretk-engrave-serve
+koreader/plugins/score.koplugin/bin/linux-i686/scoretk-engrave-serve
 ```
 
 `tools/install-kobo.sh DEST [SERVER]` prépare ce répertoire (le chemin peut
 aussi venir de `SCORETK_ENGRAVE_SERVE_KOBO`) ; rien n'est envoyé à l'appareil.
 Pour le développement sur hôte, `SCORETK_ENGRAVE_SERVE` remplace le chemin.
 
-Construction de l'exécutable dans le dépôt scoretk :
+Sous Android, placer les bibliothèques dans `lib/<abi>/libscoretk_ffi.so` avec
+`arm64-v8a`, `armeabi-v7a`, `x86` ou `x86_64` (ABI lue depuis `android.abi`,
+puis `uname -m`, puis `ffi.arch`). Le père copie la bibliothèque dans le dossier
+privé de KOReader avant le `fork`, puis le fils fait `dlopen` + `dlsym` et sert
+le protocole sur les tubes hérités avant `_exit`.
+
+Construction depuis le sous-module scoretk (`tools/build-scoretk.sh
+kobo|android|all`, exécuté avec `nice -n 19 ionice -c3`) :
 
 ```
-nice -n 19 ionice -c3 scripts/build-engrave-serve-kobo.sh
-# -> target/armv7-unknown-linux-musleabihf/kobo/scoretk-engrave-serve
+tools/build-scoretk.sh kobo
+# -> bin/linux-armv7/scoretk-engrave-serve
+tools/build-scoretk.sh android
+# -> lib/arm64-v8a/libscoretk_ffi.so, lib/armeabi-v7a/libscoretk_ffi.so
 ```
+
+Le script Android du sous-module ne construit pour l'instant que ces deux ABI :
+les variantes `x86` et `x86_64` demandent d'étendre
+`scoretk/scripts/build-ffi-android.sh` côté scoretk.
 
 Sources MoonScript (`.moon`) et Lua compilé (`.lua`) sont fournis côte à côte.
 Chaque module d'exécution a son `.lua.sha256` : le sha256 de son `.moon`, en 64
@@ -168,6 +187,7 @@ Tests :
 
 ```
 SCORETK_ENGRAVE_SERVE=/chemin/scoretk-engrave-serve luajit test/score_engine_spec.lua
+timeout 30 luajit test/platform_spec.lua   # ABI, arch, copie privée
 luajit test/cache_spec.lua      # sidecars et .lua à jour (moonc requis)
 test/loader_fallback.sh         # repli dans /tmp, luajit de l'émulateur
 test/smoke_emulateur.sh         # émulateur KOReader sous Xvfb uniquement

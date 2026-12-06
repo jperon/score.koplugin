@@ -19,10 +19,21 @@ require "ffi/posix_h"
 C = ffi.C
 
 -- Not declared by KOReader's posix_h; SIG_IGN is (void (*)(int))1 on Linux.
+pcall ffi.cdef, [[struct utsname {
+  char sysname[65];
+  char nodename[65];
+  char release[65];
+  char version[65];
+  char machine[65];
+  char domainname[65];
+};]]
 pcall ffi.cdef, [[
 int execv(const char *, char *const[]);
 typedef void (*st_signal_handler_t)(int);
 st_signal_handler_t signal(int, st_signal_handler_t);
+int uname(struct utsname *);
+void *dlopen(const char *, int);
+void *dlsym(void *, const char *);
 ]]
 pcall -> C.signal(13, ffi.cast("st_signal_handler_t", 1)) -- SIGPIPE
 
@@ -34,9 +45,127 @@ VERSION_TIMEOUT = 5000
 
 BIN_NAME = "scoretk-engrave-serve"
 ENV_VAR = "SCORETK_ENGRAVE_SERVE"
+LIB_NAME = "libscoretk_ffi.so"
+RTLD_NOW = 2
+ABI_BY_ARCH = {
+  arm64: "arm64-v8a"
+  arm: "armeabi-v7a"
+  x64: "x86_64"
+  x86: "x86"
+}
+ABI_BY_MACHINE = {
+  aarch64: "arm64-v8a"
+  arm64: "arm64-v8a"
+  armv7l: "armeabi-v7a"
+  armv8l: "armeabi-v7a"
+  armv6l: "armeabi-v7a"
+  x86_64: "x86_64"
+  i686: "x86"
+  i386: "x86"
+}
+LINUX_ARCH_BY_MACHINE = {
+  aarch64: "aarch64"
+  arm64: "aarch64"
+  armv7l: "armv7"
+  armv8l: "armv7"
+  x86_64: "x86_64"
+  i686: "i686"
+  i386: "i686"
+}
+VALID_ABIS = {
+  ["arm64-v8a"]: true
+  ["armeabi-v7a"]: true
+  x86: true
+  x86_64: true
+}
+
+lfs = nil
+for nom in *{ "libs/libkoreader-lfs", "lfs" }
+  ok, mod = pcall require, nom
+  if ok and mod and mod.currentdir
+    lfs = mod
+    break
 
 source = debug.getinfo(1, "S").source
 plugin_dir = source\match "^@(.*)/[^/]+$" or "."
+
+-- Android forbids execve of a file in the app's data directory, so the forked
+-- child loads the cdylib instead. Kobo keeps its static musl process. KOReader
+-- has already loaded its Device module; host-side tests may not have it.
+is_android = ->
+  ok, Device = pcall require, "device"
+  return false unless ok
+  return Device\isAndroid! if type(Device.isAndroid) == "function"
+  false
+
+abi_for_arch = (arch) -> ABI_BY_ARCH[arch]
+abi_for_machine = (machine) -> ABI_BY_MACHINE[machine]
+linux_arch_for_machine = (machine) -> LINUX_ARCH_BY_MACHINE[machine]
+
+uname_machine = ->
+  ok, buf = pcall ffi.new, "struct utsname"
+  return nil unless ok
+  ok, ret = pcall C.uname, buf
+  return nil unless ok and ret == 0
+  ffi.string buf.machine
+
+-- android.abi on recent KOReader, then `uname -m`, then LuaJIT's arch.
+abi_android = ->
+  ok, android = pcall require, "android"
+  if ok and type(android) == "table" and type(android.abi) == "string" and android.abi ~= ""
+    return android.abi
+  machine = uname_machine!
+  abi = abi_for_machine machine if machine
+  return abi if abi
+  abi_for_arch jit and jit.arch
+
+lib_path_for_arch = (arch) ->
+  abi = ABI_BY_ARCH[arch] or arch
+  return nil, "unsupported architecture: #{tostring arch}" unless VALID_ABIS[abi]
+  "#{plugin_dir}/lib/#{abi}/#{LIB_NAME}"
+
+find_library = ->
+  abi = abi_android!
+  return nil, "unknown Android ABI: #{tostring abi}" unless abi
+  path, err = lib_path_for_arch abi
+  return nil, err unless path
+  return nil, "#{path}: introuvable" unless C.access(path, 0) == 0 -- F_OK
+  path
+
+-- /sdcard is mounted noexec and the app's seccomp forbids memfd_create: the
+-- library must live in KOReader's private directory before dlopen. Copy it in
+-- the parent, before the fork; recopy when its size OR its modification time
+-- changed. Write beside the destination and rename only once the copy is
+-- complete, so an interrupted copy never leaves a truncated library.
+private_library = (source) ->
+  ok, android = pcall require, "android"
+  return nil, "android.dir unavailable" unless ok and type(android) == "table" and type(android.dir) == "string"
+  dest = "#{android.dir}/#{LIB_NAME}"
+  if lfs and lfs.attributes
+    src_size = lfs.attributes source, "size"
+    dst_size = lfs.attributes dest, "size"
+    src_time = lfs.attributes source, "modification"
+    dst_time = lfs.attributes dest, "modification"
+    if src_size and dst_size and src_time and dst_time
+      return dest if src_size == dst_size and src_time <= dst_time
+  input = io.open source, "rb"
+  return nil, "cannot read #{source}" unless input
+  temp = "#{dest}.tmp"
+  output = io.open temp, "wb"
+  unless output
+    input\close!
+    return nil, "cannot write #{temp}"
+  while true
+    block = input\read 65536
+    break unless block
+    output\write block
+  input\close!
+  output\close!
+  renamed, err = os.rename temp, dest
+  unless renamed
+    os.remove temp
+    return nil, "cannot install #{dest}: #{tostring err}"
+  dest
 
 -- Pages can be taller than the screen, so the page buffer is allocated here,
 -- after the reply gives its height. KOReader's ffi/blitbuffer is required
@@ -79,9 +208,12 @@ now_ms = ->
   tonumber(ts.tv_sec) * 1000 + math.floor tonumber(ts.tv_nsec) / 1000000
 
 find_executable = ->
-  candidates = { plugin_dir .. "/bin/" .. BIN_NAME }
+  candidates = {}
   from_env = os.getenv ENV_VAR
   table.insert candidates, from_env if from_env and from_env ~= ""
+  machine = uname_machine!
+  arch = linux_arch_for_machine machine if machine
+  table.insert candidates, "#{plugin_dir}/bin/linux-#{arch}/#{BIN_NAME}" if arch
   errors = {}
   for path in *candidates
     if C.access(path, 1) == 0 -- X_OK
@@ -112,8 +244,30 @@ kill_and_reap = ->
 
 start = ->
   return true if pid and pid > 0
-  ok, exe = pcall find_executable
-  return nil, tostring(exe) unless ok
+  -- Resolve the backend path in the parent: the child only calls ffi.load,
+  -- scoretk_ffi_serve and _exit (KOReader's Android process is multithreaded).
+  android = is_android!
+  exe = nil
+  private_path = nil
+  nom_bib = nil
+  nom_symbole = nil
+  if android
+    ok, found = pcall find_library
+    return nil, tostring(found) unless ok
+    -- Copy into the app's private dir and allocate the C strings here: in the
+    -- child nothing but native calls may happen after forking a JVM process.
+    ok, copied = pcall private_library, found
+    return nil, tostring(copied) unless ok
+    return nil, "cannot install FFI library: #{tostring copied}" unless copied
+    private_path = copied
+    nom_bib = ffi.new "char[?]", #private_path + 1
+    ffi.copy nom_bib, private_path
+    nom_symbole = ffi.new "char[?]", 20
+    ffi.copy nom_symbole, "scoretk_ffi_serve"
+  else
+    ok, found = pcall find_executable
+    return nil, tostring(found) unless ok
+    exe = found
 
   to_child = ffi.new "int[2]"
   from_child = ffi.new "int[2]"
@@ -130,7 +284,21 @@ start = ->
     return nil, "fork failed: #{err}"
 
   if child == 0
-    -- stdin/stdout are the protocol pipes; stderr stays in KOReader's log.
+    if android
+      -- No require, logger or Lua string work here: drop the parent's pipe
+      -- ends so our own serve sees EOF if KOReader dies, then dlopen the
+      -- private copy, dlsym the shared serve loop and serve on our two ends.
+      C.close to_child[1]
+      C.close from_child[0]
+      bib = C.dlopen nom_bib, RTLD_NOW
+      C._exit 127 unless bib
+      sym = C.dlsym bib, nom_symbole
+      C._exit 127 unless sym
+      fn = ffi.cast "int (*)(int, int)", sym
+      code = fn to_child[0], from_child[1]
+      C._exit code == 0 and 0 or 1
+    -- Kobo: stdin/stdout are the protocol pipes; stderr stays in KOReader's
+    -- log. This path is unchanged from the static musl executable.
     C.dup2 to_child[0], 0
     C.dup2 from_child[1], 1
     for fd = 3, 256
@@ -327,6 +495,16 @@ local ^  -- forward declare M for the restart closures below
 M = {
   :BIN_NAME
   :ENV_VAR
+
+  -- Platform helpers, used by start() and exposed for host-side tests.
+  is_android: -> is_android!
+  backend: -> is_android! and "ffi" or "exec"
+  abi_for_arch: (arch) -> abi_for_arch arch
+  abi_for_machine: (machine) -> abi_for_machine machine
+  linux_arch_for_machine: (machine) -> linux_arch_for_machine machine
+  lib_path_for_arch: (arch) -> lib_path_for_arch arch
+  machine: -> uname_machine!
+  private_library: (path) -> private_library path
 
   -- For tests only: PID of our own child, or nil.
   pid: -> pid

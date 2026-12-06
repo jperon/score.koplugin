@@ -21,6 +21,37 @@ os.execute "mkdir -p tmp"
 
 Engine = require "score_engine"
 
+-- Platform choice: Android serves the line protocol through the FFI library,
+-- every other platform (Kobo, host tests) keeps the execv path. The decision
+-- comes from KOReader's Device:isAndroid(), injected here without starting a
+-- child.
+saved_device = package.loaded.device
+package.loaded.device = { isAndroid: -> true }
+assert Engine.is_android!, "fake Android device was not detected"
+assert Engine.backend! == "ffi", "Android must select the FFI backend"
+package.loaded.device = { isAndroid: -> false }
+assert Engine.backend! == "exec", "Kobo must keep the exec backend"
+package.loaded.device = saved_device
+assert Engine.backend! == "exec", "host must keep the exec backend"
+
+-- ABI mapping and absolute library path are pure helpers: no load, no fork.
+assert Engine.abi_for_arch("arm64") == "arm64-v8a",
+  "arm64 must map to arm64-v8a"
+assert Engine.abi_for_arch("arm") == "armeabi-v7a",
+  "arm must map to armeabi-v7a"
+assert Engine.abi_for_arch("x64") == "x86_64",
+  "x64 must map to x86_64"
+lib64 = Engine.lib_path_for_arch "arm64"
+assert lib64 and lib64\match("/lib/arm64%-v8a/libscoretk_ffi%.so$"),
+  "wrong arm64 library path: #{tostring lib64}"
+lib32 = Engine.lib_path_for_arch "arm"
+assert lib32 and lib32\match("/lib/armeabi%-v7a/libscoretk_ffi%.so$"),
+  "wrong arm library path: #{tostring lib32}"
+lib_x64 = Engine.lib_path_for_arch "x64"
+assert lib_x64 and lib_x64\match("/lib/x86_64/libscoretk_ffi%.so$"),
+  "wrong x64 library path: #{tostring lib_x64}"
+print "OK: Android selects FFI, Kobo selects exec; lib paths map arm64/arm to the two ABIs"
+
 version, err = Engine.version!
 assert version, err
 print "version: #{version}"

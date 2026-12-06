@@ -1,0 +1,3 @@
+[submodule "scoretk"]
+	path = scoretk
+	url = https://github.com/jperon/scoretk.git
