@@ -7,6 +7,7 @@ local Screen = Device.screen
 local NOTE_KEY = "score_note_scale"
 local TEXT_KEY = "score_text_scale"
 local PARTS_KEY = "score_part_sizes"
+local LY_SCORE_KEY = "score_ly_scores"
 local ROTATION_KEY = "score_rotation"
 local OVERLAP_KEY = "score_overlap"
 local FOOTER_KEY = "score_footer_visible"
@@ -74,6 +75,126 @@ read_all = function()
     return { }
   end
 end
+local read_all_ly
+read_all_ly = function()
+  local all = G_reader_settings:readSetting(LY_SCORE_KEY)
+  if type(all) == "table" then
+    return all
+  else
+    return { }
+  end
+end
+local is_lily_path
+is_lily_path = function(path)
+  if not (path) then
+    return false
+  end
+  local suffix = path:match("%.([^%.]+)$")
+  if not (suffix) then
+    return false
+  end
+  suffix = suffix:lower()
+  return suffix == "ly" or suffix == "ily"
+end
+local get_ly_score
+get_ly_score = function(path)
+  if not (path) then
+    return nil
+  end
+  local value = tonumber(read_all_ly()[path])
+  if not (value) then
+    return nil
+  end
+  local index = math.floor(value)
+  if index < 0 then
+    return nil
+  end
+  return index
+end
+local save_ly_score
+save_ly_score = function(path, index)
+  if not (path) then
+    return nil
+  end
+  local all = read_all_ly()
+  index = tonumber(index)
+  if index then
+    all[path] = math.floor(index)
+  else
+    all[path] = nil
+  end
+  if next(all) then
+    G_reader_settings:saveSetting(LY_SCORE_KEY, all)
+  elseif G_reader_settings.delSetting then
+    G_reader_settings:delSetting(LY_SCORE_KEY)
+  else
+    G_reader_settings:saveSetting(LY_SCORE_KEY, all)
+  end
+  G_reader_settings:flush()
+  return index
+end
+local engravable_candidates
+engravable_candidates = function(candidates)
+  local result = { }
+  local _list_0 = (candidates or { })
+  for _index_0 = 1, #_list_0 do
+    local candidate = _list_0[_index_0]
+    if not (candidate.midi_only) then
+      table.insert(result, candidate)
+    end
+  end
+  return result
+end
+local has_score_choice
+has_score_choice = function(candidates)
+  return #engravable_candidates(candidates) > 1
+end
+local show_score_dialog
+show_score_dialog = function(ctx)
+  local RadioButtonWidget = require("ui/widget/radiobuttonwidget")
+  local choices = ctx.candidates or { }
+  local radio_buttons = { }
+  for _index_0 = 1, #choices do
+    local candidate = choices[_index_0]
+    table.insert(radio_buttons, {
+      {
+        text = candidate.label,
+        provider = candidate.index,
+        checked = candidate.index == ctx.selected
+      }
+    })
+  end
+  local chosen = false
+  local on_choice
+  on_choice = function(index)
+    if chosen then
+      return 
+    end
+    chosen = true
+    if ctx.on_choice then
+      return ctx.on_choice(index)
+    end
+  end
+  local dialog = RadioButtonWidget:new({
+    title_text = T("Choose score"),
+    info_text = T("Select the score to engrave for this file."),
+    width_factor = 0.9,
+    radio_buttons = radio_buttons,
+    callback = function(radio)
+      return on_choice(radio.provider)
+    end,
+    cancel_callback = function()
+      return on_choice(ctx.selected)
+    end,
+    close_callback = function()
+      if not (chosen) then
+        return on_choice(ctx.selected)
+      end
+    end
+  })
+  UIManager:show(dialog)
+  return dialog
+end
 local get_rotation
 get_rotation = function()
   local mode = G_reader_settings:readSetting(ROTATION_KEY)
@@ -137,6 +258,7 @@ M = {
   NOTE_KEY = NOTE_KEY,
   TEXT_KEY = TEXT_KEY,
   PARTS_KEY = PARTS_KEY,
+  LY_SCORE_KEY = LY_SCORE_KEY,
   ROTATION_KEY = ROTATION_KEY,
   OVERLAP_KEY = OVERLAP_KEY,
   FOOTER_KEY = FOOTER_KEY,
@@ -182,6 +304,12 @@ M = {
   save_footer_visible = save_footer_visible,
   get_hide_empty = get_hide_empty,
   save_hide_empty = save_hide_empty,
+  is_lily_path = is_lily_path,
+  get_ly_score = get_ly_score,
+  save_ly_score = save_ly_score,
+  engravable_candidates = engravable_candidates,
+  has_score_choice = has_score_choice,
+  show_score_dialog = show_score_dialog,
   save = function(key, value)
     value = clamp(key, value)
     G_reader_settings:saveSetting(key, value)

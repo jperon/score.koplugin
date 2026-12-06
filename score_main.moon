@@ -187,9 +187,22 @@ Score = with WidgetContainer\extend
     viewer = @get_active_viewer!
     viewer\rotate_view! if viewer
 
+  -- Score-only entry, enabled only while a LilyPond file with several
+  -- engravable `\score`s is open (the same guard as the viewer's Score tab).
+  .choose_score = =>
+    viewer = @get_active_viewer!
+    viewer\show_score_dialog! if viewer and viewer\has_score_choice!
+
   .addToMainMenu = (menu_items) =>
     plugin = @
     settings = Settings.menu_items (reason) -> plugin\notify_settings reason
+    table.insert settings, {
+      text: _("Choose score…")
+      select_enabled_func: ->
+        viewer = plugin\get_active_viewer!
+        viewer != nil and viewer\has_score_choice!
+      callback: -> @choose_score!
+    }
     table.insert settings, {
       text: _("Part sizes…")
       select_enabled_func: -> plugin\get_active_viewer! != nil

@@ -82,6 +82,7 @@ do
     self.wanted_offset = 0
     self.error = nil
     self.suspended = false
+    self.closed = false
     self.needs_restore = false
     self.restore_task = nil
     self.buffer = nil
@@ -103,16 +104,14 @@ do
     Score_engine.set_part_sizes(self.part_sizes)
     Score_engine.set_overlap(self.overlap)
     Score_engine.set_hide_empty(self.hide_empty)
-    local pages, err = Score_engine.open(self.path, self.w, self.h)
-    if pages then
-      self.pages = pages
-      self.parts = Score_engine.parts() or { }
-      self:render_current()
-      if self.on_opened then
-        self:on_opened()
-      end
+    self:probe_score_choice()
+    if self:has_score_choice() then
+      self.ly_choice_pending = true
+      Score_engine.set_ly_score(self.ly_score)
+      self:show_score_dialog()
     else
-      self.error = err or _("Cannot open this score")
+      Score_engine.set_ly_score(nil)
+      self:open_current()
     end
     self.refresh_mode = Device:hasKaleidoWfm() and "partial" or "ui"
     if Device:hasKeys() then
@@ -182,6 +181,101 @@ do
         }
       }
     end
+  end
+  _with_0.probe_score_choice = function(self)
+    self.ly_candidates = { }
+    self.score_choices = { }
+    self.ly_score = nil
+    if not (Settings.is_lily_path(self.path)) then
+      return 0
+    end
+    local candidates, err = Score_engine.scores(self.path)
+    if not (candidates) then
+      return 0
+    end
+    self.ly_candidates = candidates
+    self.score_choices = Settings.engravable_candidates(candidates)
+    local recommended = nil
+    local _list_0 = self.score_choices
+    for _index_0 = 1, #_list_0 do
+      local candidate = _list_0[_index_0]
+      if candidate.recommended then
+        recommended = candidate.index
+      end
+    end
+    if not recommended and #self.score_choices > 0 then
+      recommended = self.score_choices[1].index
+    end
+    local saved = Settings.get_ly_score(self.path)
+    local still_there = false
+    local _list_1 = self.score_choices
+    for _index_0 = 1, #_list_1 do
+      local candidate = _list_1[_index_0]
+      if candidate.index == saved then
+        still_there = true
+      end
+    end
+    self.ly_score = still_there and saved or recommended
+    return #self.score_choices
+  end
+  _with_0.has_score_choice = function(self)
+    return self.score_choices ~= nil and #self.score_choices > 1
+  end
+  _with_0.open_current = function(self)
+    local pages, err = Score_engine.open(self.path, self.w, self.h)
+    if pages then
+      self.pages = pages
+      self.parts = Score_engine.parts() or { }
+      self:render_current()
+      if self.on_opened then
+        self:on_opened()
+      end
+    else
+      self.error = err or _("Cannot open this score")
+    end
+    return pages
+  end
+  _with_0.show_score_dialog = function(self)
+    if not (self:has_score_choice()) then
+      return false
+    end
+    Settings.show_score_dialog({
+      path = self.path,
+      candidates = self.score_choices,
+      selected = self.ly_score,
+      on_choice = function(index)
+        return self:apply_score_choice(index)
+      end
+    })
+    return true
+  end
+  _with_0.apply_score_choice = function(self, index)
+    if self.closed then
+      return false
+    end
+    local choice = tonumber(index)
+    local known = false
+    local _list_0 = self.score_choices
+    for _index_0 = 1, #_list_0 do
+      local candidate = _list_0[_index_0]
+      if candidate.index == choice then
+        known = true
+      end
+    end
+    if not (known) then
+      choice = nil
+    end
+    Settings.save_ly_score(self.path, choice)
+    self.ly_score = choice
+    Score_engine.set_ly_score(choice)
+    if self.ly_choice_pending then
+      self.ly_choice_pending = false
+      self:open_current()
+    else
+      self.page = 0
+      self:reopen()
+    end
+    return true
   end
   _with_0.render_current = function(self)
     if self.suspended then
@@ -404,6 +498,14 @@ do
     for _index_0 = 1, #_list_0 do
       local item = _list_0[_index_0]
       table.insert(score_tab, item)
+    end
+    if viewer:has_score_choice() then
+      table.insert(score_tab, {
+        text = _("Choose score…"),
+        callback = function()
+          return viewer:show_score_dialog()
+        end
+      })
     end
     table.insert(score_tab, {
       text = _("Part sizes…"),
@@ -685,6 +787,7 @@ do
     return true
   end
   _with_0.onCloseWidget = function(self)
+    self.closed = true
     self:restore_rotation()
     self.ges_events = { }
     if self.restore_task then

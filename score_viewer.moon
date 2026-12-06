@@ -79,6 +79,7 @@ Viewer = with InputContainer\extend
     @wanted_offset = 0
     @error = nil
     @suspended = false
+    @closed = false
     @needs_restore = false
     @restore_task = nil
     @buffer = nil
@@ -105,17 +106,17 @@ Viewer = with InputContainer\extend
     Score_engine.set_overlap @overlap
     Score_engine.set_hide_empty @hide_empty
 
-    pages, err = Score_engine.open @path, @w, @h
-    if pages
-      @pages = pages
-      @parts = Score_engine.parts! or {}
-      @render_current!
-      -- History and provider association: only a score that really opened.
-      -- A suspend/resume or a size change reopens it later but must not add
-      -- it again.
-      @on_opened! if @on_opened
+    -- A LilyPond file may hold several engravable `\score`s. Probe them
+    -- before the first open so the chosen candidate can be sent first; an
+    -- engine without `scores` simply offers no choice.
+    @probe_score_choice!
+    if @has_score_choice!
+      @ly_choice_pending = true
+      Score_engine.set_ly_score @ly_score
+      @show_score_dialog!
     else
-      @error = err or _("Cannot open this score")
+      Score_engine.set_ly_score nil
+      @open_current!
 
     @refresh_mode = Device\hasKaleidoWfm! and "partial" or "ui"
     if Device\hasKeys!
@@ -140,6 +141,78 @@ Viewer = with InputContainer\extend
         Tap: {GestureRange\new ges: "tap", range: range}
         Swipe: {GestureRange\new ges: "swipe", range: range}
         Hold: {GestureRange\new ges: "hold", range: range}
+
+  -- Candidate list of the open file, without opening a document. Only .ly and
+  -- .ily files are probed; midi-only candidates are dropped. The engine's own
+  -- index is used everywhere (`set ly-score`), and the saved choice wins over
+  -- the recommendation when it is still one of the engravable candidates.
+  .probe_score_choice = =>
+    @ly_candidates = {}
+    @score_choices = {}
+    @ly_score = nil
+    return 0 unless Settings.is_lily_path @path
+    candidates, err = Score_engine.scores @path
+    return 0 unless candidates
+    @ly_candidates = candidates
+    @score_choices = Settings.engravable_candidates candidates
+    recommended = nil
+    for candidate in *@score_choices
+      recommended = candidate.index if candidate.recommended
+    recommended = @score_choices[1].index if not recommended and #@score_choices > 0
+    saved = Settings.get_ly_score @path
+    still_there = false
+    for candidate in *@score_choices
+      still_there = true if candidate.index == saved
+    @ly_score = still_there and saved or recommended
+    #@score_choices
+
+  .has_score_choice = => @score_choices != nil and #@score_choices > 1
+
+  -- The first open is deferred until the dialog is answered: its `set
+  -- ly-score` must reach the engine before `open`, not re-engrave afterwards.
+  .open_current = =>
+    pages, err = Score_engine.open @path, @w, @h
+    if pages
+      @pages = pages
+      @parts = Score_engine.parts! or {}
+      @render_current!
+      -- History and provider association: only a score that really opened.
+      -- A suspend/resume or a size change reopens it later but must not add
+      -- it again.
+      @on_opened! if @on_opened
+    else
+      @error = err or _("Cannot open this score")
+    pages
+
+  .show_score_dialog = =>
+    return false unless @has_score_choice!
+    Settings.show_score_dialog
+      path: @path
+      candidates: @score_choices
+      selected: @ly_score
+      on_choice: (index) -> @apply_score_choice index
+    true
+
+  -- Apply (or keep, on Cancel) the choice. The engine setting is replayed by
+  -- every open, including after a suspend or a crash, so no more work is
+  -- needed here than storing it and reopening when a score was already shown.
+  .apply_score_choice = (index) =>
+    return false if @closed
+    choice = tonumber index
+    known = false
+    for candidate in *@score_choices
+      known = true if candidate.index == choice
+    choice = nil unless known
+    Settings.save_ly_score @path, choice
+    @ly_score = choice
+    Score_engine.set_ly_score choice
+    if @ly_choice_pending
+      @ly_choice_pending = false
+      @open_current!
+    else
+      @page = 0
+      @reopen!
+    true
 
   -- The engine allocates a width × H page buffer; the previous one is freed
   -- only once the new page has been read, so a failure keeps the old page.
@@ -351,6 +424,13 @@ Viewer = with InputContainer\extend
     }
     for item in *Settings.menu_items (reason) -> viewer\onScoreSettingsChanged reason
       table.insert score_tab, item
+    -- Only a LilyPond file with several engravable scores has a choice to
+    -- offer; the same guard hides it from the plugin's main menu.
+    if viewer\has_score_choice!
+      table.insert score_tab, {
+        text: _("Choose score…")
+        callback: -> viewer\show_score_dialog!
+      }
     table.insert score_tab, {
       text: _("Part sizes…")
       callback: -> viewer\show_parts_dialog!
@@ -584,6 +664,7 @@ Viewer = with InputContainer\extend
     true
 
   .onCloseWidget = =>
+    @closed = true
     @restore_rotation!
     @ges_events = {}
     if @restore_task

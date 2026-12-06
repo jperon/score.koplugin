@@ -17,7 +17,7 @@ Formats lus : `.mscz`, `.mscx`, `.musicxml`, `.xml`, `.mxl`, `.mei`, `.abc`,
 ## Architecture
 
 Le plugin parle au serveur par deux tubes (stdin/stdout ; stderr reste dans le
-journal KOReader). Protocole en lignes UTF-8 : `version`, `set <clé> <valeur>`,
+journal KOReader). Protocole en lignes UTF-8 : `version`, `scores <chemin>`, `set <clé> <valeur>`,
 `open <w> <h> <chemin>`, `parts`, `page <n>`, `measures <n>`, `close`, `quit`.
 Une réponse `page` (`ok <octets> <H>`) est suivie de exactement `w × H` octets
 bruts, lus directement dans `bb.data` (aucune chaîne Lua de plusieurs Mo) ; `H`
@@ -30,11 +30,11 @@ dimensions ; une requête `page` réessaie une fois automatiquement avant
 d'afficher une erreur.
 
 Le moteur fourni est construit depuis la branche `dev` de scoretk au commit
-`434fc7fe` (6 décembre 2026) ; la commande `version` répond `0.1.0`, version du
-crate `scoretk-engrave-serve`. Ce commit ajoute `set hide-empty on|off` et les
-scripts de construction pour quatre ABI Android et quatre architectures Linux.
-Les commandes déjà présentes (`set overlap`, `measures`) et la gravure (paroles,
-dynamiques, tempi, marques de reprise) ont continué à évoluer côté scoretk.
+`d7c284ad` (6 décembre 2026) ; la commande `version` répond `0.1.0`, version du
+crate `scoretk-engrave-serve`. Ce commit ajoute `scores <chemin>` et
+`set ly-score <n>|auto` aux commandes déjà présentes (`hide-empty`, `overlap`,
+`measures`), ainsi que les scripts de construction pour quatre ABI Android et
+quatre architectures Linux.
 
 `set scale <f>` règle la taille des notes (0,07 à 3), `set text <f>` celle de
 tous les styles de texte (0,1 à 3, paroles comprises),
@@ -51,6 +51,8 @@ et sur une barre de progression en pages.
 `set overlap <n>` (0 à 8 côté serveur, 0 à 4 dans le menu du plugin, défaut 0) répète en haut de chaque page les n derniers systèmes de la précédente (une page à un seul système ne répète rien) ; comme `set scale`, la valeur vaut pour les `open` suivants et survit à une veille ou à la mort du moteur. Un ancien moteur qui répond `err` à cette commande est ignoré et journalisé sans empêcher l'ouverture.
 
 `set hide-empty on|off` masque les portées sans note à partir du deuxième système (défaut `off`). Comme `set scale`, il est envoyé avant chaque `open` et rejoué après une veille ou la mort du moteur ; un ancien moteur qui répond `err` est ignoré et journalisé. Changer l'option réouvre la partition, seule manière d'appliquer une commande `set` au document courant.
+
+`scores <chemin>` répond `ok <n>` puis `n` lignes décrivant les candidats `\score` d'un LilyPond, avec `*` sur la recommandation ; l'index d'une ligne est la clé de `set ly-score <n>|auto` (`auto` restaure la recommandation). Les candidats `midi-only` ne sont jamais gravés. Comme `set scale`, la sélection est envoyée avant chaque `open` et rejouée après une veille ou la mort du moteur. Un moteur ancien qui répond `err` n'offre aucun choix et n'empêche pas l'ouverture.
 
 L'option `lyricSize` du graveur (exposée par l'API wasm de scoretk) ne l'est pas
 par le protocole du serveur : il n'y a donc pas de réglage séparé pour les
@@ -113,6 +115,13 @@ pendant la lecture d'une partition :
   `score_hide_empty` et envoyée au moteur par `set hide-empty on|off` avant
   `open`. La partition ouverte est regravée à chaque changement.
 - **Show position bar** : case à cocher pour la bande du bas.
+- **Choose score…** (onglet Score, et menu du plug-in) : présent seulement pour
+  un `.ly`/`.ily` à plusieurs candidats gravables. Un `RadioButtonWidget`
+  affiche les candidats gravables avec un libellé lisible ; la recommandation
+  est marquée ★ et présélectionnée (ou le choix déjà enregistré). Le choix est
+  mémorisé **par fichier** dans `score_ly_scores`, envoyé par `set ly-score`
+  avant `open` et rejoué après une veille ou la mort du moteur. Annuler garde le
+  choix courant ; changer de candidat réouvre la partition à la page 1.
 - **Part sizes…** et **Rotate 90°** (onglet Score, et menu du plug-in quand
   une partition est ouverte) : le premier liste les parties du fichier
   (« nom — 70 % »), règle chacune de 10 à 300 % ou remet tout à 100 ; les

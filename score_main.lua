@@ -203,11 +203,27 @@ do
       return viewer:rotate_view()
     end
   end
+  _with_0.choose_score = function(self)
+    local viewer = self:get_active_viewer()
+    if viewer and viewer:has_score_choice() then
+      return viewer:show_score_dialog()
+    end
+  end
   _with_0.addToMainMenu = function(self, menu_items)
     local plugin = self
     local settings = Settings.menu_items(function(reason)
       return plugin:notify_settings(reason)
     end)
+    table.insert(settings, {
+      text = _("Choose score…"),
+      select_enabled_func = function()
+        local viewer = plugin:get_active_viewer()
+        return viewer ~= nil and viewer:has_score_choice()
+      end,
+      callback = function()
+        return self:choose_score()
+      end
+    })
     table.insert(settings, {
       text = _("Part sizes…"),
       select_enabled_func = function()

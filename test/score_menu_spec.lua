@@ -270,9 +270,14 @@ local function opens_with_hide_empty(text, value)
     for i, line in ipairs(lines) do
         if line:match("^open ") then
             opens = opens + 1
-            assert(lines[i - 1] == "set hide-empty " .. value,
-                ("open %d followed '%s', expected 'set hide-empty %s'")
-                    :format(opens, tostring(lines[i - 1]), value))
+            -- set ly-score sits between set hide-empty and open.
+            local before = lines[i - 1]
+            if before and before:find("set ly-score ", 1, true) == 1 then
+                before = lines[i - 2]
+            end
+            assert(before == "set hide-empty " .. value,
+                ("open %d preceded by '%s', expected 'set hide-empty %s'")
+                    :format(opens, tostring(before), value))
         end
     end
     return opens

@@ -1,6 +1,6 @@
 -- Persistent settings for the score viewer: note/text size percentages,
--- per-file part sizes, rotation, overlapping systems, empty-stave hiding and
--- the footer bar, stored in G_reader_settings.
+-- per-file part sizes, the LilyPond score choice, rotation, overlapping
+-- systems, empty-stave hiding and the footer bar, stored in G_reader_settings.
 --
 -- Values are integers in percent of the scoretk default size. Note and text
 -- sizes have their own bounds; the note percentage is also multiplied by
@@ -22,6 +22,7 @@ Screen = Device.screen
 NOTE_KEY = "score_note_scale"
 TEXT_KEY = "score_text_scale"
 PARTS_KEY = "score_part_sizes"
+LY_SCORE_KEY = "score_ly_scores"
 ROTATION_KEY = "score_rotation"
 OVERLAP_KEY = "score_overlap"
 FOOTER_KEY = "score_footer_visible"
@@ -90,6 +91,84 @@ read_all = ->
   all = G_reader_settings\readSetting PARTS_KEY
   if type(all) == "table" then all else {}
 
+-- Choice of LilyPond `\score`, keyed by path like the part sizes. A missing
+-- entry means `auto`: the engine engraves its recommended candidate.
+read_all_ly = ->
+  all = G_reader_settings\readSetting LY_SCORE_KEY
+  if type(all) == "table" then all else {}
+
+is_lily_path = (path) ->
+  return false unless path
+  suffix = path\match "%.([^%.]+)$"
+  return false unless suffix
+  suffix = suffix\lower!
+  suffix == "ly" or suffix == "ily"
+
+get_ly_score = (path) ->
+  return nil unless path
+  value = tonumber read_all_ly![path]
+  return nil unless value
+  index = math.floor value
+  return nil if index < 0
+  index
+
+save_ly_score = (path, index) ->
+  return nil unless path
+  all = read_all_ly!
+  index = tonumber index
+  if index
+    all[path] = math.floor index
+  else
+    all[path] = nil
+  if next all
+    G_reader_settings\saveSetting LY_SCORE_KEY, all
+  elseif G_reader_settings.delSetting
+    G_reader_settings\delSetting LY_SCORE_KEY
+  else
+    G_reader_settings\saveSetting LY_SCORE_KEY, all
+  G_reader_settings\flush!
+  index
+
+-- A LilyPond candidate with `flags=midi-only` is never engraved: only a file
+-- with several *other* candidates offers a choice.
+engravable_candidates = (candidates) ->
+  result = {}
+  for candidate in *(candidates or {})
+    table.insert result, candidate unless candidate.midi_only
+  result
+
+has_score_choice = (candidates) -> #engravable_candidates(candidates) > 1
+
+-- One radio-button dialog listing the readable labels from score_engine.
+-- The recommended candidate is marked in its label; `selected` (the saved
+-- choice, else the recommendation) is checked. Apply saves the choice; Cancel
+-- and a tap outside keep the current one. `on_choice` receives the index.
+show_score_dialog = (ctx) ->
+  RadioButtonWidget = require "ui/widget/radiobuttonwidget"
+  choices = ctx.candidates or {}
+  radio_buttons = {}
+  for candidate in *choices
+    table.insert radio_buttons, { {
+      text: candidate.label
+      provider: candidate.index
+      checked: candidate.index == ctx.selected
+    } }
+  chosen = false
+  on_choice = (index) ->
+    return if chosen
+    chosen = true
+    ctx.on_choice index if ctx.on_choice
+  dialog = RadioButtonWidget\new
+    title_text: T("Choose score")
+    info_text: T("Select the score to engrave for this file.")
+    width_factor: 0.9
+    radio_buttons: radio_buttons
+    callback: (radio) -> on_choice radio.provider
+    cancel_callback: -> on_choice ctx.selected
+    close_callback: -> on_choice ctx.selected unless chosen
+  UIManager\show dialog
+  dialog
+
 -- A saved rotation is only honoured when it is one of the four known modes;
 -- an unset key means "leave KOReader's current rotation alone".
 get_rotation = ->
@@ -142,7 +221,7 @@ save_hide_empty = (hide) ->
 local ^  -- forward declare M for the callbacks below
 
 M = {
-  :NOTE_KEY, :TEXT_KEY, :PARTS_KEY, :ROTATION_KEY, :OVERLAP_KEY, :FOOTER_KEY, :HIDE_EMPTY_KEY
+  :NOTE_KEY, :TEXT_KEY, :PARTS_KEY, :LY_SCORE_KEY, :ROTATION_KEY, :OVERLAP_KEY, :FOOTER_KEY, :HIDE_EMPTY_KEY
   :BASE_NOTE_SCALE, :STEP, :DEFAULT
   :MIN_NOTE, :MAX_NOTE, :MIN_TEXT, :MAX_TEXT
   :PART_MIN, :PART_MAX, :PART_STEP
@@ -174,6 +253,13 @@ M = {
 
   get_hide_empty: get_hide_empty
   save_hide_empty: save_hide_empty
+
+  is_lily_path: is_lily_path
+  get_ly_score: get_ly_score
+  save_ly_score: save_ly_score
+  engravable_candidates: engravable_candidates
+  has_score_choice: has_score_choice
+  show_score_dialog: show_score_dialog
 
   save: (key, value) ->
     value = clamp key, value
