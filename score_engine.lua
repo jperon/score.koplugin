@@ -7,6 +7,7 @@ pcall(ffi.cdef, [[struct utsname {
   char release[65];
   char version[65];
   char machine[65];
+  char domainname[65];
 };]])
 pcall(ffi.cdef, [[int execv(const char *, char *const[]);
 typedef void (*st_signal_handler_t)(int);
