@@ -248,7 +248,8 @@ clear_file = (path) ->
   handle\close!
 
 -- Every `open` must be immediately preceded by `set parts reset`, the part
--- overrides, then `set scale`, `set text`, `set overlap` and `set hide-empty`.
+-- overrides, then `set scale`, `set text`, `set overlap`, `set hide-empty`
+-- and `set syllabic-beams`.
 assert_sized_opens = (log, scale, text_scale, part_lines, overlap) ->
   part_lines = part_lines or {}
   overlap = overlap or 0
@@ -262,6 +263,7 @@ assert_sized_opens = (log, scale, text_scale, part_lines, overlap) ->
   table.insert prefix, "set text #{string.format '%.2f', text_scale}"
   table.insert prefix, "set overlap #{overlap}"
   table.insert prefix, "set hide-empty #{Engine.hide_empty! and 'on' or 'off'}"
+  table.insert prefix, "set syllabic-beams #{Engine.syllabic_beams! and 'on' or 'off'}"
   table.insert prefix, "set ly-score #{Engine.ly_score! and tostring(Engine.ly_score!) or 'auto'}"
   opens = 0
   for i, line in ipairs lines
@@ -316,6 +318,15 @@ assert pages, "parts-sized open: #{err}"
 assert assert_sized_opens(read_file(log_path), 1.2, 0.8,
   { "set part 0 60", "set part 1 200" }) == 1, "expected one parts-sized open"
 print "OK: set parts reset then set part precede open"
+
+-- syllabic-beams is a runtime setting like hide-empty: default on, sent on
+-- every open, and replayed after a dead engine restarts.
+assert Engine.syllabic_beams! == true, "syllabic-beams must default to on"
+Engine.set_syllabic_beams false
+assert Engine.syllabic_beams! == false, "set_syllabic_beams(false) did not stick"
+Engine.set_syllabic_beams true
+assert Engine.syllabic_beams! == true, "set_syllabic_beams(true) did not stick"
+print "OK: syllabic-beams runtime setting"
 
 Engine.close!
 assert 0 == C.setenv("SCORETK_ENGRAVE_SERVE", exe, 1), "cannot restore SCORETK_ENGRAVE_SERVE"

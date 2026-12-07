@@ -514,6 +514,7 @@ text_scale = 1.0
 part_sizes = {}
 overlap = 0
 hide_empty = false
+syllabic_beams = true
 -- nil means `auto`: let the engine engrave its recommended candidate.
 ly_score = nil
 
@@ -551,6 +552,8 @@ replay_settings = ->
   return nil, err unless ok
   ok, err = request "set hide-empty #{hide_empty and 'on' or 'off'}", VERSION_TIMEOUT
   return nil, err unless ok
+  ok, err = request "set syllabic-beams #{syllabic_beams and 'on' or 'off'}", VERSION_TIMEOUT
+  return nil, err unless ok
   ok, err = request "set ly-score #{ly_score and (tostring ly_score) or 'auto'}", VERSION_TIMEOUT
   return nil, err unless ok
   true
@@ -575,6 +578,18 @@ apply_hide_empty = ->
   return true if ok
   return replay_settings! if down
   log_warning "set hide-empty ignored: #{err}"
+  true
+
+-- Breaks beams between notes of different syllables on sung staves. Sent on
+-- every open, like hide-empty: a new child after suspend or a crash needs it
+-- again. An old engine answering `err` is logged and ignored; a transport
+-- failure replays all persistent settings before continuing.
+apply_syllabic_beams = ->
+  value = syllabic_beams and "on" or "off"
+  ok, err = request "set syllabic-beams #{value}", VERSION_TIMEOUT
+  return true if ok
+  return replay_settings! if down
+  log_warning "set syllabic-beams ignored: #{err}"
   true
 
 -- Selects the LilyPond candidate for the next `open`, just like the other
@@ -672,6 +687,15 @@ M = {
     true
 
   hide_empty: -> hide_empty
+
+  -- Break beams between notes of different syllables on sung staves
+  -- (protocol value `on`/`off`, default on). Persisted by the caller and
+  -- replayed before every open, including after a restart of the engine.
+  set_syllabic_beams: (value) ->
+    syllabic_beams = value == true or value == "on"
+    true
+
+  syllabic_beams: -> syllabic_beams
 
   -- LilyPond `\score` candidates of a file: { { index:, label:, recommended:,
   -- midi_only:, … }, … }, in file order. No document is opened, and an engine
@@ -796,6 +820,8 @@ M = {
     ok, err = apply_overlap!
     return nil, err unless ok
     ok, err = apply_hide_empty!
+    return nil, err unless ok
+    ok, err = apply_syllabic_beams!
     return nil, err unless ok
     ok, err = apply_ly_score!
     return nil, err unless ok

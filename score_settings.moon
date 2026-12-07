@@ -27,6 +27,7 @@ ROTATION_KEY = "score_rotation"
 OVERLAP_KEY = "score_overlap"
 FOOTER_KEY = "score_footer_visible"
 HIDE_EMPTY_KEY = "score_hide_empty"
+SYLLABIC_BEAMS_KEY = "score_syllabic_beams"
 -- 100 % of the note setting means 0.7 on the engine side: the printed note
 -- size is too large on an e-reader.
 BASE_NOTE_SCALE = 0.7
@@ -227,10 +228,21 @@ save_hide_empty = (hide) ->
   G_reader_settings\flush!
   value
 
+-- Syllabic beaming: the protocol default is on, so only an explicit false
+-- turns it off. Persisted like the other viewer settings.
+get_syllabic_beams = ->
+  G_reader_settings\readSetting(SYLLABIC_BEAMS_KEY) ~= false
+
+save_syllabic_beams = (value) ->
+  value = value ~= false
+  G_reader_settings\saveSetting SYLLABIC_BEAMS_KEY, value
+  G_reader_settings\flush!
+  value
+
 local ^  -- forward declare M for the callbacks below
 
 M = {
-  :NOTE_KEY, :TEXT_KEY, :PARTS_KEY, :LY_SCORE_KEY, :ROTATION_KEY, :OVERLAP_KEY, :FOOTER_KEY, :HIDE_EMPTY_KEY
+  :NOTE_KEY, :TEXT_KEY, :PARTS_KEY, :LY_SCORE_KEY, :ROTATION_KEY, :OVERLAP_KEY, :FOOTER_KEY, :HIDE_EMPTY_KEY, :SYLLABIC_BEAMS_KEY
   :BASE_NOTE_SCALE, :STEP, :DEFAULT
   :MIN_NOTE, :MAX_NOTE, :MIN_TEXT, :MAX_TEXT
   :PART_MIN, :PART_MAX, :PART_STEP
@@ -262,6 +274,9 @@ M = {
 
   get_hide_empty: get_hide_empty
   save_hide_empty: save_hide_empty
+
+  get_syllabic_beams: get_syllabic_beams
+  save_syllabic_beams: save_syllabic_beams
 
   is_lily_path: is_lily_path
   get_ly_score: get_ly_score
@@ -446,6 +461,13 @@ M = {
         checked_func: -> M.get_hide_empty!
         callback: ->
           M.save_hide_empty not M.get_hide_empty!
+          on_change "layout" if on_change
+      }
+      {
+        text: T("Ligatures syllabiques")
+        checked_func: -> M.get_syllabic_beams!
+        callback: ->
+          M.save_syllabic_beams not M.get_syllabic_beams!
           on_change "layout" if on_change
       }
       {

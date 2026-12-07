@@ -679,6 +679,7 @@ local text_scale = 1.0
 local part_sizes = { }
 local overlap = 0
 local hide_empty = false
+local syllabic_beams = true
 local ly_score = nil
 local log_warning
 log_warning = function(message)
@@ -738,6 +739,10 @@ replay_settings = function()
   if not (ok) then
     return nil, err
   end
+  ok, err = request("set syllabic-beams " .. tostring(syllabic_beams and 'on' or 'off'), VERSION_TIMEOUT)
+  if not (ok) then
+    return nil, err
+  end
   ok, err = request("set ly-score " .. tostring(ly_score and (tostring(ly_score)) or 'auto'), VERSION_TIMEOUT)
   if not (ok) then
     return nil, err
@@ -767,6 +772,19 @@ apply_hide_empty = function()
     return replay_settings()
   end
   log_warning("set hide-empty ignored: " .. tostring(err))
+  return true
+end
+local apply_syllabic_beams
+apply_syllabic_beams = function()
+  local value = syllabic_beams and "on" or "off"
+  local ok, err = request("set syllabic-beams " .. tostring(value), VERSION_TIMEOUT)
+  if ok then
+    return true
+  end
+  if down then
+    return replay_settings()
+  end
+  log_warning("set syllabic-beams ignored: " .. tostring(err))
   return true
 end
 local apply_ly_score
@@ -886,6 +904,13 @@ M = {
   end,
   hide_empty = function()
     return hide_empty
+  end,
+  set_syllabic_beams = function(value)
+    syllabic_beams = value == true or value == "on"
+    return true
+  end,
+  syllabic_beams = function()
+    return syllabic_beams
   end,
   scores = function(path)
     return scores(path)
@@ -1048,6 +1073,10 @@ M = {
       return nil, err
     end
     ok, err = apply_hide_empty()
+    if not (ok) then
+      return nil, err
+    end
+    ok, err = apply_syllabic_beams()
     if not (ok) then
       return nil, err
     end

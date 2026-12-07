@@ -12,6 +12,7 @@ local ROTATION_KEY = "score_rotation"
 local OVERLAP_KEY = "score_overlap"
 local FOOTER_KEY = "score_footer_visible"
 local HIDE_EMPTY_KEY = "score_hide_empty"
+local SYLLABIC_BEAMS_KEY = "score_syllabic_beams"
 local BASE_NOTE_SCALE = 0.7
 local MIN_NOTE = 10
 local MAX_NOTE = 400
@@ -259,6 +260,17 @@ save_hide_empty = function(hide)
   G_reader_settings:flush()
   return value
 end
+local get_syllabic_beams
+get_syllabic_beams = function()
+  return G_reader_settings:readSetting(SYLLABIC_BEAMS_KEY) ~= false
+end
+local save_syllabic_beams
+save_syllabic_beams = function(value)
+  value = value ~= false
+  G_reader_settings:saveSetting(SYLLABIC_BEAMS_KEY, value)
+  G_reader_settings:flush()
+  return value
+end
 local M
 M = {
   NOTE_KEY = NOTE_KEY,
@@ -269,6 +281,7 @@ M = {
   OVERLAP_KEY = OVERLAP_KEY,
   FOOTER_KEY = FOOTER_KEY,
   HIDE_EMPTY_KEY = HIDE_EMPTY_KEY,
+  SYLLABIC_BEAMS_KEY = SYLLABIC_BEAMS_KEY,
   BASE_NOTE_SCALE = BASE_NOTE_SCALE,
   STEP = STEP,
   DEFAULT = DEFAULT,
@@ -310,6 +323,8 @@ M = {
   save_footer_visible = save_footer_visible,
   get_hide_empty = get_hide_empty,
   save_hide_empty = save_hide_empty,
+  get_syllabic_beams = get_syllabic_beams,
+  save_syllabic_beams = save_syllabic_beams,
   is_lily_path = is_lily_path,
   get_ly_score = get_ly_score,
   save_ly_score = save_ly_score,
@@ -545,6 +560,18 @@ M = {
         end,
         callback = function()
           M.save_hide_empty(not M.get_hide_empty())
+          if on_change then
+            return on_change("layout")
+          end
+        end
+      },
+      {
+        text = T("Ligatures syllabiques"),
+        checked_func = function()
+          return M.get_syllabic_beams()
+        end,
+        callback = function()
+          M.save_syllabic_beams(not M.get_syllabic_beams())
           if on_change then
             return on_change("layout")
           end

@@ -237,6 +237,7 @@ assert_sized_opens = function(log, scale, text_scale, part_lines, overlap)
   table.insert(prefix, "set text " .. tostring(string.format('%.2f', text_scale)))
   table.insert(prefix, "set overlap " .. tostring(overlap))
   table.insert(prefix, "set hide-empty " .. tostring(Engine.hide_empty() and 'on' or 'off'))
+  table.insert(prefix, "set syllabic-beams " .. tostring(Engine.syllabic_beams() and 'on' or 'off'))
   table.insert(prefix, "set ly-score " .. tostring(Engine.ly_score() and tostring(Engine.ly_score()) or 'auto'))
   local opens = 0
   for i, line in ipairs(lines) do
@@ -302,6 +303,12 @@ assert(assert_sized_opens(read_file(log_path), 1.2, 0.8, {
   "set part 1 200"
 }) == 1, "expected one parts-sized open")
 print("OK: set parts reset then set part precede open")
+assert(Engine.syllabic_beams() == true, "syllabic-beams must default to on")
+Engine.set_syllabic_beams(false)
+assert(Engine.syllabic_beams() == false, "set_syllabic_beams(false) did not stick")
+Engine.set_syllabic_beams(true)
+assert(Engine.syllabic_beams() == true, "set_syllabic_beams(true) did not stick")
+print("OK: syllabic-beams runtime setting")
 Engine.close()
 assert(0 == C.setenv("SCORETK_ENGRAVE_SERVE", exe, 1), "cannot restore SCORETK_ENGRAVE_SERVE")
 Engine.set_sizes(1, 1)
