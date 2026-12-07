@@ -169,6 +169,10 @@ Score = with WidgetContainer\extend
     Settings.save_hide_empty not Settings.get_hide_empty!
     @notify_settings "layout"
 
+  .toggle_syllabic_beams = =>
+    Settings.save_syllabic_beams not Settings.get_syllabic_beams!
+    @notify_settings "layout"
+
   .toggle_footer = =>
     Settings.save_footer_visible not Settings.get_footer_visible!
     @notify_settings "visual"

@@ -95,6 +95,7 @@ Viewer = with InputContainer\extend
     @part_sizes = Settings.get_part_sizes @path
     @overlap = Settings.get_overlap!
     @hide_empty = Settings.get_hide_empty!
+    @syllabic_beams = Settings.get_syllabic_beams!
     @footer_visible = Settings.get_footer_visible!
     @measure_first = nil
     @measure_last = nil
@@ -105,6 +106,7 @@ Viewer = with InputContainer\extend
     Score_engine.set_part_sizes @part_sizes
     Score_engine.set_overlap @overlap
     Score_engine.set_hide_empty @hide_empty
+    Score_engine.set_syllabic_beams @syllabic_beams
 
     -- A LilyPond file may hold several engravable `\score`s. Ask only when
     -- this file has no remembered choice (or a stale one); an already saved
@@ -365,6 +367,7 @@ Viewer = with InputContainer\extend
     Score_engine.set_part_sizes @part_sizes
     Score_engine.set_overlap @overlap
     Score_engine.set_hide_empty @hide_empty
+    Score_engine.set_syllabic_beams @syllabic_beams
     pages, err = Score_engine.open @path, @open_w, @open_h
     unless pages
       @error = err or _("Cannot open this score")
@@ -402,6 +405,7 @@ Viewer = with InputContainer\extend
     @text_scale = Settings.get Settings.TEXT_KEY
     @overlap = Settings.get_overlap!
     @hide_empty = Settings.get_hide_empty!
+    @syllabic_beams = Settings.get_syllabic_beams!
     @footer_visible = Settings.get_footer_visible!
     if @suspended
       -- Keep the engine's next-open values in step; resume will reopen with
@@ -410,6 +414,7 @@ Viewer = with InputContainer\extend
       Score_engine.set_part_sizes @part_sizes
       Score_engine.set_overlap @overlap
       Score_engine.set_hide_empty @hide_empty
+      Score_engine.set_syllabic_beams @syllabic_beams
       return true
     if reason == "visual"
       UIManager\setDirty @, "ui"

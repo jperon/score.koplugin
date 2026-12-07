@@ -180,6 +180,10 @@ do
     Settings.save_hide_empty(not Settings.get_hide_empty())
     return self:notify_settings("layout")
   end
+  _with_0.toggle_syllabic_beams = function(self)
+    Settings.save_syllabic_beams(not Settings.get_syllabic_beams())
+    return self:notify_settings("layout")
+  end
   _with_0.toggle_footer = function(self)
     Settings.save_footer_visible(not Settings.get_footer_visible())
     return self:notify_settings("visual")

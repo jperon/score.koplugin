@@ -128,7 +128,7 @@ end
 local wanted = {
     "Open a score file…", "Score settings", "Note size…", "Text size…",
     "Reset sizes", "Overlapping systems…", "Hide empty staves",
-    "Show position bar", "Part sizes…", "Rotate 90°", "About / version",
+    "Ligatures syllabiques", "Show position bar", "Part sizes…", "Rotate 90°", "About / version",
 }
 local root = {}
 Score:addToMainMenu(root)
@@ -138,6 +138,8 @@ for _, text in ipairs(wanted) do
 end
 assert(plugin_items["Hide empty staves"].checked_func,
     "hide empty staves is not a checkbox")
+assert(plugin_items["Ligatures syllabiques"].checked_func,
+    "syllabic beams is not a checkbox")
 assert(plugin_items["Show position bar"].checked_func,
     "show position bar is not a checkbox")
 assert(plugin_items["Part sizes…"].select_enabled_func,
@@ -208,6 +210,12 @@ assert(Settings.get_hide_empty() == true, "menu did not save hide-empty")
 assert(last_event() == "layout", "hide-empty change must re-engrave")
 plugin_items["Hide empty staves"].callback()
 assert(Settings.get_hide_empty() == false, "menu did not clear hide-empty")
+assert(Settings.get_syllabic_beams() == true, "syllabic-beams must default to on")
+plugin_items["Ligatures syllabiques"].callback()
+assert(Settings.get_syllabic_beams() == false, "menu did not save syllabic-beams")
+assert(last_event() == "layout", "syllabic-beams change must re-engrave")
+plugin_items["Ligatures syllabiques"].callback()
+assert(Settings.get_syllabic_beams() == true, "menu did not restore syllabic-beams")
 plugin_items["Show position bar"].callback()
 assert(Settings.get_footer_visible() == false, "menu did not hide the footer")
 assert(last_event() == "visual", "footer change should only repaint")
@@ -238,6 +246,7 @@ while IFS= read -r line; do
   case "$line" in
     version) echo "ok fake" ;;
     set\ hide-empty*) if [[ -n "${HIDE_EMPTY_ERR:-}" ]]; then echo "err unknown command"; else echo ok; fi ;;
+    set\ syllabic-beams*) if [[ -n "${SYLLABIC_BEAMS_ERR:-}" ]]; then echo "err unknown command"; else echo ok; fi ;;
     set*) echo ok ;;
     open*) echo "ok 1" ;;
     page*)
@@ -264,20 +273,21 @@ local function read_log()
     f:close()
     return text
 end
-local function opens_with_hide_empty(text, value)
+local function opens_with_setting(text, key, value)
     local lines, opens = {}, 0
     for line in text:gmatch("[^\n]+") do lines[#lines + 1] = line end
     for i, line in ipairs(lines) do
         if line:match("^open ") then
             opens = opens + 1
-            -- set ly-score sits between set hide-empty and open.
-            local before = lines[i - 1]
-            if before and before:find("set ly-score ", 1, true) == 1 then
-                before = lines[i - 2]
+            local found = false
+            for j = i - 1, math.max(1, i - 6), -1 do
+                if lines[j] == "set " .. key .. " " .. value then
+                    found = true
+                    break
+                end
             end
-            assert(before == "set hide-empty " .. value,
-                ("open %d preceded by '%s', expected 'set hide-empty %s'")
-                    :format(opens, tostring(before), value))
+            assert(found,
+                ("open %d not preceded by 'set %s %s'"):format(opens, key, value))
         end
     end
     return opens
@@ -286,6 +296,7 @@ end
 Engine.close()
 Engine.set_sizes(1, 1)
 Engine.set_hide_empty(true)
+Engine.set_syllabic_beams(false)
 reset_log()
 local pages = Engine.open("samples/ode_to_joy.abc", 16, 10)
 assert(pages == 1, "fake open failed: " .. tostring(pages))
@@ -294,26 +305,38 @@ assert(child and child > 0, "no fake engine child")
 assert(ffi.C.kill(child, 9) == 0, "cannot kill our fake engine child")
 local bb = Engine.page(0, 16, 10)
 assert(bb, "page after restart failed")
-local opens = opens_with_hide_empty(read_log(), "on")
+local text = read_log()
+local opens = opens_with_setting(text, "hide-empty", "on")
 assert(opens == 2, ("expected the initial open and the reopen, got %d"):format(opens))
-print("OK: set hide-empty on precedes open and the automatic reopen")
+opens = opens_with_setting(text, "syllabic-beams", "off")
+assert(opens == 2, ("expected syllabic-beams off on open and reopen, got %d"):format(opens))
+print("OK: set hide-empty/syllabic-beams precede open and the automatic reopen")
 
 Engine.set_hide_empty(false)
+Engine.set_syllabic_beams(true)
 reset_log()
 pages = Engine.open("samples/ode_to_joy.abc", 16, 10)
-assert(pages == 1, "open after turning hide-empty off failed")
-assert(opens_with_hide_empty(read_log(), "off") == 1,
+assert(pages == 1, "open after turning options off failed")
+text = read_log()
+assert(opens_with_setting(text, "hide-empty", "off") == 1,
     "set hide-empty off was not sent before open")
-print("OK: set hide-empty off is sent when the option is disabled")
+assert(opens_with_setting(text, "syllabic-beams", "on") == 1,
+    "set syllabic-beams on was not sent before open")
+print("OK: hide-empty/syllabic-beams values are sent before open")
 
--- An engine predating the command answers err: it must not block the open.
+-- An engine predating the commands answers err: it must not block the open.
 ffi.C.setenv("HIDE_EMPTY_ERR", "1", 1)
+ffi.C.setenv("SYLLABIC_BEAMS_ERR", "1", 1)
 Engine.close()
 Engine.set_hide_empty(true)
+Engine.set_syllabic_beams(false)
 pages = Engine.open("samples/ode_to_joy.abc", 16, 10)
-assert(pages == 1, "unsupported hide-empty blocked the open")
+assert(pages == 1, "unsupported hide-empty/syllabic-beams blocked the open")
 Engine.close()
 Engine.set_hide_empty(false)
+Engine.set_syllabic_beams(true)
+ffi.C.setenv("HIDE_EMPTY_ERR", "", 1)
+ffi.C.setenv("SYLLABIC_BEAMS_ERR", "", 1)
 ffi.C.setenv("SCORETK_ENGRAVE_SERVE", real_engine or "", 1)
-print("OK: engine 'err' on set hide-empty is ignored")
+print("OK: engine 'err' on set hide-empty/syllabic-beams is ignored")
 print("OK: score_menu")
