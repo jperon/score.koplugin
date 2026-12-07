@@ -44,7 +44,7 @@ do
     DocumentRegistry:addAuxProvider({
       provider_name = self.fullname,
       provider = self.name,
-      order = 40,
+      order = 41,
       disable_file = false,
       disable_type = false
     })

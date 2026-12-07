@@ -50,7 +50,7 @@ Score = with WidgetContainer\extend
     DocumentRegistry\addAuxProvider
       provider_name: @fullname
       provider: @name
-      order: 40
+      order: 41 -- distinct from archiveviewer (40), score (41), gabc (42)
       disable_file: false
       disable_type: false
     -- The file manager and the history ask DocumentRegistry which handler to
