@@ -173,6 +173,12 @@ Score = with WidgetContainer\extend
     Settings.save_syllabic_beams not Settings.get_syllabic_beams!
     @notify_settings "layout"
 
+  .show_transpose = =>
+    plugin = @
+    viewer = @get_active_viewer!
+    return unless viewer
+    Settings.show_transpose_spin viewer.path, (reason) -> plugin\notify_settings reason
+
   .toggle_footer = =>
     Settings.save_footer_visible not Settings.get_footer_visible!
     @notify_settings "visual"
@@ -199,7 +205,10 @@ Score = with WidgetContainer\extend
 
   .addToMainMenu = (menu_items) =>
     plugin = @
-    settings = Settings.menu_items (reason) -> plugin\notify_settings reason
+    path_getter = ->
+      viewer = plugin\get_active_viewer!
+      viewer and viewer.path
+    settings = Settings.menu_items ((reason) -> plugin\notify_settings reason), path_getter
     table.insert settings, {
       text: _("Choose score…")
       select_enabled_func: ->

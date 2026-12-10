@@ -7,8 +7,9 @@
 -- `open <w> <h> <path>`, `parts`, `page <n>`, `measures <n>`, `close`, `quit`.
 -- The `set` keys are `scale` (0.07..3), `text` (0.1..3), `part <index>
 -- <percent>` (10..300, 100 clears the override), `parts reset`, `overlap`
--- (0..8), `hide-empty` (on|off) and `ly-score <index>|auto`; all of them affect
--- the next `open` only. `scores` lists a LilyPond file's `\score` candidates
+-- (0..8), `hide-empty` (on|off), `syllabic-beams` (on|off), `transpose <n>`
+-- (-12..12) and `ly-score <index>|auto`; all of them affect the next `open`
+-- only. `scores` lists a LilyPond file's `\score` candidates
 -- (`ok <n>` then one line per candidate, `*` marking the recommendation).
 -- Replies are `ok …` / `err <message>`; a page reply (`ok <bytes> <H>`) is
 -- followed by exactly w*H raw grey bytes (0 = black), row by row, without
@@ -515,6 +516,8 @@ part_sizes = {}
 overlap = 0
 hide_empty = false
 syllabic_beams = true
+-- Semitone shift of the engraved pitches; 0 keeps the written pitch.
+transpose = 0
 -- nil means `auto`: let the engine engrave its recommended candidate.
 ly_score = nil
 
@@ -554,6 +557,8 @@ replay_settings = ->
   return nil, err unless ok
   ok, err = request "set syllabic-beams #{syllabic_beams and 'on' or 'off'}", VERSION_TIMEOUT
   return nil, err unless ok
+  ok, err = request "set transpose #{transpose}", VERSION_TIMEOUT
+  return nil, err unless ok
   ok, err = request "set ly-score #{ly_score and (tostring ly_score) or 'auto'}", VERSION_TIMEOUT
   return nil, err unless ok
   true
@@ -590,6 +595,17 @@ apply_syllabic_beams = ->
   return true if ok
   return replay_settings! if down
   log_warning "set syllabic-beams ignored: #{err}"
+  true
+
+-- Shifts the engraved pitches by `transpose` semitones. Sent on every open,
+-- like the other settings: a new child after suspend or a crash needs it
+-- again. An old engine answering `err` is logged and ignored; a transport
+-- failure replays all persistent settings before continuing.
+apply_transpose = ->
+  ok, err = request "set transpose #{transpose}", VERSION_TIMEOUT
+  return true if ok
+  return replay_settings! if down
+  log_warning "set transpose ignored: #{err}"
   true
 
 -- Selects the LilyPond candidate for the next `open`, just like the other
@@ -696,6 +712,15 @@ M = {
     true
 
   syllabic_beams: -> syllabic_beams
+
+  -- Shift of the engraved pitches in semitones (-12..12, default 0). Sent
+  -- before every open and replayed after a restart, like hide-empty.
+  set_transpose: (value) ->
+    value = tonumber(value) or 0
+    transpose = math.max -12, math.min 12, math.floor value
+    true
+
+  transpose: -> transpose
 
   -- LilyPond `\score` candidates of a file: { { index:, label:, recommended:,
   -- midi_only:, … }, … }, in file order. No document is opened, and an engine
@@ -822,6 +847,8 @@ M = {
     ok, err = apply_hide_empty!
     return nil, err unless ok
     ok, err = apply_syllabic_beams!
+    return nil, err unless ok
+    ok, err = apply_transpose!
     return nil, err unless ok
     ok, err = apply_ly_score!
     return nil, err unless ok

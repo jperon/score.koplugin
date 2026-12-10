@@ -119,7 +119,7 @@ assert(Viewer.onScoreMenu ~= nil and Viewer.menu_gesture ~= nil,
 
 local function collect(items, texts)
     for _, item in ipairs(items) do
-        texts[item.text] = item
+        texts[item.text_func and item.text_func() or item.text] = item
         if item.sub_item_table then collect(item.sub_item_table, texts) end
     end
     return texts
@@ -128,7 +128,8 @@ end
 local wanted = {
     "Open a score file…", "Score settings", "Note size…", "Text size…",
     "Reset sizes", "Overlapping systems…", "Hide empty staves",
-    "Ligatures syllabiques", "Show position bar", "Part sizes…", "Rotate 90°", "About / version",
+    "Ligatures syllabiques", "Transposition : 0 demi-tons",
+    "Show position bar", "Part sizes…", "Rotate 90°", "About / version",
 }
 local root = {}
 Score:addToMainMenu(root)
@@ -140,6 +141,10 @@ assert(plugin_items["Hide empty staves"].checked_func,
     "hide empty staves is not a checkbox")
 assert(plugin_items["Ligatures syllabiques"].checked_func,
     "syllabic beams is not a checkbox")
+assert(plugin_items["Transposition : 0 demi-tons"].text_func,
+    "transposition has no dynamic label")
+assert(plugin_items["Transposition : 0 demi-tons"].enabled_func() == false,
+    "transposition must be disabled without an open score")
 assert(plugin_items["Show position bar"].checked_func,
     "show position bar is not a checkbox")
 assert(plugin_items["Part sizes…"].select_enabled_func,
@@ -154,6 +159,7 @@ local viewer = setmetatable({
     path = "samples/test.abc",
     parts = { { index = 0, name = "Voice" } },
 }, { __index = Viewer })
+Score:register_viewer(viewer)
 viewer:show_top_menu()
 local tab_items = collect(last_touch.tab_item_table[1], {})
 for _, text in ipairs(wanted) do
@@ -204,6 +210,7 @@ local function last_event()
         "no ScoreSettingsChanged event")
     return event.args[1]
 end
+local transpose_item = plugin_items["Transposition : 0 demi-tons"]
 assert(Settings.get_hide_empty() == false, "hide-empty must default to off")
 plugin_items["Hide empty staves"].callback()
 assert(Settings.get_hide_empty() == true, "menu did not save hide-empty")
@@ -216,6 +223,22 @@ assert(Settings.get_syllabic_beams() == false, "menu did not save syllabic-beams
 assert(last_event() == "layout", "syllabic-beams change must re-engrave")
 plugin_items["Ligatures syllabiques"].callback()
 assert(Settings.get_syllabic_beams() == true, "menu did not restore syllabic-beams")
+transpose_item.callback()
+assert(last_spin.title_text == "Transposition", "wrong spin widget for transposition")
+assert(last_spin.value_min == -12 and last_spin.value_max == 12,
+    "transposition spin is not bounded to -12..12")
+last_spin.callback({ value = -2 })
+assert(Settings.get_transpose("samples/test.abc") == -2,
+    "menu did not save the transposition for this score")
+assert(last_event() == "layout", "transposition change must re-engrave")
+assert(transpose_item.text_func() == "Transposition : -2 demi-tons",
+    "the menu label does not show the current transposition")
+Settings.save_transpose("samples/test.abc", 1)
+assert(transpose_item.text_func() == "Transposition : +1 demi-ton",
+    "a single semitone must be singular and signed")
+last_spin.callback({ value = 0 })
+assert(Settings.get_transpose("samples/test.abc") == 0,
+    "menu did not restore the transposition")
 plugin_items["Show position bar"].callback()
 assert(Settings.get_footer_visible() == false, "menu did not hide the footer")
 assert(last_event() == "visual", "footer change should only repaint")
@@ -247,6 +270,7 @@ while IFS= read -r line; do
     version) echo "ok fake" ;;
     set\ hide-empty*) if [[ -n "${HIDE_EMPTY_ERR:-}" ]]; then echo "err unknown command"; else echo ok; fi ;;
     set\ syllabic-beams*) if [[ -n "${SYLLABIC_BEAMS_ERR:-}" ]]; then echo "err unknown command"; else echo ok; fi ;;
+    set\ transpose*) if [[ -n "${TRANSPOSE_ERR:-}" ]]; then echo "err unknown command"; else echo ok; fi ;;
     set*) echo ok ;;
     open*) echo "ok 1" ;;
     page*)
@@ -297,6 +321,7 @@ Engine.close()
 Engine.set_sizes(1, 1)
 Engine.set_hide_empty(true)
 Engine.set_syllabic_beams(false)
+Engine.set_transpose(-2)
 reset_log()
 local pages = Engine.open("samples/ode_to_joy.abc", 16, 10)
 assert(pages == 1, "fake open failed: " .. tostring(pages))
@@ -310,10 +335,13 @@ local opens = opens_with_setting(text, "hide-empty", "on")
 assert(opens == 2, ("expected the initial open and the reopen, got %d"):format(opens))
 opens = opens_with_setting(text, "syllabic-beams", "off")
 assert(opens == 2, ("expected syllabic-beams off on open and reopen, got %d"):format(opens))
-print("OK: set hide-empty/syllabic-beams precede open and the automatic reopen")
+opens = opens_with_setting(text, "transpose", "-2")
+assert(opens == 2, ("expected transpose -2 on open and reopen, got %d"):format(opens))
+print("OK: set hide-empty/syllabic-beams/transpose precede open and the automatic reopen")
 
 Engine.set_hide_empty(false)
 Engine.set_syllabic_beams(true)
+Engine.set_transpose(0)
 reset_log()
 pages = Engine.open("samples/ode_to_joy.abc", 16, 10)
 assert(pages == 1, "open after turning options off failed")
@@ -322,21 +350,27 @@ assert(opens_with_setting(text, "hide-empty", "off") == 1,
     "set hide-empty off was not sent before open")
 assert(opens_with_setting(text, "syllabic-beams", "on") == 1,
     "set syllabic-beams on was not sent before open")
-print("OK: hide-empty/syllabic-beams values are sent before open")
+assert(opens_with_setting(text, "transpose", "0") == 1,
+    "set transpose 0 was not sent before open")
+print("OK: hide-empty/syllabic-beams/transpose values are sent before open")
 
 -- An engine predating the commands answers err: it must not block the open.
 ffi.C.setenv("HIDE_EMPTY_ERR", "1", 1)
 ffi.C.setenv("SYLLABIC_BEAMS_ERR", "1", 1)
+ffi.C.setenv("TRANSPOSE_ERR", "1", 1)
 Engine.close()
 Engine.set_hide_empty(true)
 Engine.set_syllabic_beams(false)
+Engine.set_transpose(3)
 pages = Engine.open("samples/ode_to_joy.abc", 16, 10)
-assert(pages == 1, "unsupported hide-empty/syllabic-beams blocked the open")
+assert(pages == 1, "unsupported hide-empty/syllabic-beams/transpose blocked the open")
 Engine.close()
 Engine.set_hide_empty(false)
 Engine.set_syllabic_beams(true)
+Engine.set_transpose(0)
 ffi.C.setenv("HIDE_EMPTY_ERR", "", 1)
 ffi.C.setenv("SYLLABIC_BEAMS_ERR", "", 1)
+ffi.C.setenv("TRANSPOSE_ERR", "", 1)
 ffi.C.setenv("SCORETK_ENGRAVE_SERVE", real_engine or "", 1)
-print("OK: engine 'err' on set hide-empty/syllabic-beams is ignored")
+print("OK: engine 'err' on set hide-empty/syllabic-beams/transpose is ignored")
 print("OK: score_menu")
