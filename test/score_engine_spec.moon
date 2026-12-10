@@ -248,8 +248,8 @@ clear_file = (path) ->
   handle\close!
 
 -- Every `open` must be immediately preceded by `set parts reset`, the part
--- overrides, then `set scale`, `set text`, `set overlap`, `set hide-empty`
--- and `set syllabic-beams`.
+-- overrides, then `set scale`, `set text`, `set overlap`, `set hide-empty`,
+-- `set syllabic-beams` and `set transpose`.
 assert_sized_opens = (log, scale, text_scale, part_lines, overlap) ->
   part_lines = part_lines or {}
   overlap = overlap or 0
@@ -264,6 +264,7 @@ assert_sized_opens = (log, scale, text_scale, part_lines, overlap) ->
   table.insert prefix, "set overlap #{overlap}"
   table.insert prefix, "set hide-empty #{Engine.hide_empty! and 'on' or 'off'}"
   table.insert prefix, "set syllabic-beams #{Engine.syllabic_beams! and 'on' or 'off'}"
+  table.insert prefix, "set transpose #{Engine.transpose!}"
   table.insert prefix, "set ly-score #{Engine.ly_score! and tostring(Engine.ly_score!) or 'auto'}"
   opens = 0
   for i, line in ipairs lines
@@ -327,6 +328,17 @@ assert Engine.syllabic_beams! == false, "set_syllabic_beams(false) did not stick
 Engine.set_syllabic_beams true
 assert Engine.syllabic_beams! == true, "set_syllabic_beams(true) did not stick"
 print "OK: syllabic-beams runtime setting"
+
+-- transpose is bounded to -12..12 semitones and sent on every open too.
+assert Engine.transpose! == 0, "transpose must default to 0"
+Engine.set_transpose -2
+assert Engine.transpose! == -2, "set_transpose(-2) did not stick"
+Engine.set_transpose 99
+assert Engine.transpose! == 12, "set_transpose must clamp to 12"
+Engine.set_transpose -99
+assert Engine.transpose! == -12, "set_transpose must clamp to -12"
+Engine.set_transpose 0
+print "OK: transpose runtime setting, clamped to -12..12"
 
 Engine.close!
 assert 0 == C.setenv("SCORETK_ENGRAVE_SERVE", exe, 1), "cannot restore SCORETK_ENGRAVE_SERVE"

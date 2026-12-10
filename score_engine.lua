@@ -680,6 +680,7 @@ local part_sizes = { }
 local overlap = 0
 local hide_empty = false
 local syllabic_beams = true
+local transpose = 0
 local ly_score = nil
 local log_warning
 log_warning = function(message)
@@ -743,6 +744,10 @@ replay_settings = function()
   if not (ok) then
     return nil, err
   end
+  ok, err = request("set transpose " .. tostring(transpose), VERSION_TIMEOUT)
+  if not (ok) then
+    return nil, err
+  end
   ok, err = request("set ly-score " .. tostring(ly_score and (tostring(ly_score)) or 'auto'), VERSION_TIMEOUT)
   if not (ok) then
     return nil, err
@@ -785,6 +790,18 @@ apply_syllabic_beams = function()
     return replay_settings()
   end
   log_warning("set syllabic-beams ignored: " .. tostring(err))
+  return true
+end
+local apply_transpose
+apply_transpose = function()
+  local ok, err = request("set transpose " .. tostring(transpose), VERSION_TIMEOUT)
+  if ok then
+    return true
+  end
+  if down then
+    return replay_settings()
+  end
+  log_warning("set transpose ignored: " .. tostring(err))
   return true
 end
 local apply_ly_score
@@ -911,6 +928,14 @@ M = {
   end,
   syllabic_beams = function()
     return syllabic_beams
+  end,
+  set_transpose = function(value)
+    value = tonumber(value) or 0
+    transpose = math.max(-12, math.min(12, math.floor(value)))
+    return true
+  end,
+  transpose = function()
+    return transpose
   end,
   scores = function(path)
     return scores(path)
@@ -1077,6 +1102,10 @@ M = {
       return nil, err
     end
     ok, err = apply_syllabic_beams()
+    if not (ok) then
+      return nil, err
+    end
+    ok, err = apply_transpose()
     if not (ok) then
       return nil, err
     end
