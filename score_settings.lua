@@ -13,6 +13,7 @@ local OVERLAP_KEY = "score_overlap"
 local FOOTER_KEY = "score_footer_visible"
 local HIDE_EMPTY_KEY = "score_hide_empty"
 local SYLLABIC_BEAMS_KEY = "score_syllabic_beams"
+local TRANSPOSE_KEY = "score_transpose"
 local BASE_NOTE_SCALE = 0.7
 local MIN_NOTE = 10
 local MAX_NOTE = 400
@@ -27,6 +28,10 @@ local OVERLAP_MIN = 0
 local OVERLAP_MAX = 4
 local OVERLAP_STEP = 1
 local OVERLAP_DEFAULT = 0
+local TRANSPOSE_MIN = -12
+local TRANSPOSE_MAX = 12
+local TRANSPOSE_STEP = 1
+local TRANSPOSE_DEFAULT = 0
 local ROTATION_MODES = {
   Screen.DEVICE_ROTATED_UPRIGHT,
   Screen.DEVICE_ROTATED_CLOCKWISE,
@@ -66,6 +71,14 @@ clamp_overlap = function(value)
     return OVERLAP_DEFAULT
   end
   return math.max(OVERLAP_MIN, math.min(OVERLAP_MAX, math.floor(value)))
+end
+local clamp_transpose
+clamp_transpose = function(value)
+  value = tonumber(value)
+  if not (value) then
+    return TRANSPOSE_DEFAULT
+  end
+  return math.max(TRANSPOSE_MIN, math.min(TRANSPOSE_MAX, math.floor(value)))
 end
 local read_all
 read_all = function()
@@ -271,6 +284,64 @@ save_syllabic_beams = function(value)
   G_reader_settings:flush()
   return value
 end
+local read_all_transpose
+read_all_transpose = function()
+  local all = G_reader_settings:readSetting(TRANSPOSE_KEY)
+  if type(all) == "table" then
+    return all
+  else
+    return { }
+  end
+end
+local get_transpose
+get_transpose = function(path)
+  if not (path) then
+    return TRANSPOSE_DEFAULT
+  end
+  return clamp_transpose(read_all_transpose()[path])
+end
+local save_transpose
+save_transpose = function(path, value)
+  if not (path) then
+    return nil
+  end
+  value = clamp_transpose(value)
+  local all = read_all_transpose()
+  if value == TRANSPOSE_DEFAULT then
+    all[path] = nil
+  else
+    all[path] = value
+  end
+  if next(all) then
+    G_reader_settings:saveSetting(TRANSPOSE_KEY, all)
+  elseif G_reader_settings.delSetting then
+    G_reader_settings:delSetting(TRANSPOSE_KEY)
+  else
+    G_reader_settings:saveSetting(TRANSPOSE_KEY, all)
+  end
+  G_reader_settings:flush()
+  return value
+end
+local format_transpose
+format_transpose = function(value)
+  value = tonumber(value) or 0
+  if value > 0 then
+    return "+" .. tostring(value)
+  else
+    return tostring(value)
+  end
+end
+local transpose_label
+transpose_label = function(value)
+  value = tonumber(value) or 0
+  local unit
+  if math.abs(value) == 1 then
+    unit = T("demi-ton")
+  else
+    unit = T("demi-tons")
+  end
+  return tostring(T("Transposition")) .. " : " .. tostring(format_transpose(value)) .. " " .. tostring(unit)
+end
 local M
 M = {
   NOTE_KEY = NOTE_KEY,
@@ -282,6 +353,7 @@ M = {
   FOOTER_KEY = FOOTER_KEY,
   HIDE_EMPTY_KEY = HIDE_EMPTY_KEY,
   SYLLABIC_BEAMS_KEY = SYLLABIC_BEAMS_KEY,
+  TRANSPOSE_KEY = TRANSPOSE_KEY,
   BASE_NOTE_SCALE = BASE_NOTE_SCALE,
   STEP = STEP,
   DEFAULT = DEFAULT,
@@ -296,6 +368,10 @@ M = {
   OVERLAP_MAX = OVERLAP_MAX,
   OVERLAP_STEP = OVERLAP_STEP,
   OVERLAP_DEFAULT = OVERLAP_DEFAULT,
+  TRANSPOSE_MIN = TRANSPOSE_MIN,
+  TRANSPOSE_MAX = TRANSPOSE_MAX,
+  TRANSPOSE_STEP = TRANSPOSE_STEP,
+  TRANSPOSE_DEFAULT = TRANSPOSE_DEFAULT,
   bounds = bounds,
   min_for = function(key)
     local lo = bounds(key)
@@ -325,6 +401,8 @@ M = {
   save_hide_empty = save_hide_empty,
   get_syllabic_beams = get_syllabic_beams,
   save_syllabic_beams = save_syllabic_beams,
+  get_transpose = get_transpose,
+  save_transpose = save_transpose,
   is_lily_path = is_lily_path,
   get_ly_score = get_ly_score,
   save_ly_score = save_ly_score,
@@ -527,7 +605,31 @@ M = {
     UIManager:show(dialog)
     return dialog
   end,
-  menu_items = function(on_change)
+  show_transpose_spin = function(path, on_change)
+    local dialog = SpinWidget:new({
+      modal = true,
+      title_text = T("Transposition"),
+      value = M.get_transpose(path),
+      value_min = TRANSPOSE_MIN,
+      value_max = TRANSPOSE_MAX,
+      value_step = TRANSPOSE_STEP,
+      value_hold_step = TRANSPOSE_STEP,
+      default_value = TRANSPOSE_DEFAULT,
+      unit = T("demi-tons"),
+      ok_text = T("Apply"),
+      cancel_text = T("Close"),
+      ok_always_enabled = true,
+      callback = function(spin)
+        M.save_transpose(path, spin.value)
+        if on_change then
+          return on_change("layout")
+        end
+      end
+    })
+    UIManager:show(dialog)
+    return dialog
+  end,
+  menu_items = function(on_change, get_path)
     return {
       {
         text = T("Note size…"),
@@ -575,6 +677,27 @@ M = {
           if on_change then
             return on_change("layout")
           end
+        end
+      },
+      {
+        text_func = function()
+          local path
+          if get_path then
+            path = get_path()
+          else
+            path = nil
+          end
+          return transpose_label(M.get_transpose(path))
+        end,
+        enabled_func = function()
+          return get_path and get_path() ~= nil
+        end,
+        callback = function()
+          local path = get_path and get_path()
+          if not (path) then
+            return 
+          end
+          return M.show_transpose_spin(path, on_change)
         end
       },
       {

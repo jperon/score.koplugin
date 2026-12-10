@@ -184,6 +184,16 @@ do
     Settings.save_syllabic_beams(not Settings.get_syllabic_beams())
     return self:notify_settings("layout")
   end
+  _with_0.show_transpose = function(self)
+    local plugin = self
+    local viewer = self:get_active_viewer()
+    if not (viewer) then
+      return 
+    end
+    return Settings.show_transpose_spin(viewer.path, function(reason)
+      return plugin:notify_settings(reason)
+    end)
+  end
   _with_0.toggle_footer = function(self)
     Settings.save_footer_visible(not Settings.get_footer_visible())
     return self:notify_settings("visual")
@@ -215,9 +225,14 @@ do
   end
   _with_0.addToMainMenu = function(self, menu_items)
     local plugin = self
-    local settings = Settings.menu_items(function(reason)
+    local path_getter
+    path_getter = function()
+      local viewer = plugin:get_active_viewer()
+      return viewer and viewer.path
+    end
+    local settings = Settings.menu_items((function(reason)
       return plugin:notify_settings(reason)
-    end)
+    end), path_getter)
     table.insert(settings, {
       text = _("Choose score…"),
       select_enabled_func = function()

@@ -95,6 +95,7 @@ do
     self.overlap = Settings.get_overlap()
     self.hide_empty = Settings.get_hide_empty()
     self.syllabic_beams = Settings.get_syllabic_beams()
+    self.transpose = Settings.get_transpose(self.path)
     self.footer_visible = Settings.get_footer_visible()
     self.measure_first = nil
     self.measure_last = nil
@@ -106,6 +107,7 @@ do
     Score_engine.set_overlap(self.overlap)
     Score_engine.set_hide_empty(self.hide_empty)
     Score_engine.set_syllabic_beams(self.syllabic_beams)
+    Score_engine.set_transpose(self.transpose)
     self:probe_score_choice()
     self.ly_choice_pending = false
     self.awaiting_choice = false
@@ -434,6 +436,7 @@ do
     Score_engine.set_overlap(self.overlap)
     Score_engine.set_hide_empty(self.hide_empty)
     Score_engine.set_syllabic_beams(self.syllabic_beams)
+    Score_engine.set_transpose(self.transpose)
     local pages, err = Score_engine.open(self.path, self.open_w, self.open_h)
     if not (pages) then
       self.error = err or _("Cannot open this score")
@@ -470,6 +473,7 @@ do
     self.overlap = Settings.get_overlap()
     self.hide_empty = Settings.get_hide_empty()
     self.syllabic_beams = Settings.get_syllabic_beams()
+    self.transpose = Settings.get_transpose(self.path)
     self.footer_visible = Settings.get_footer_visible()
     if self.suspended then
       Score_engine.set_sizes(self.note_scale / 100 * Settings.BASE_NOTE_SCALE, self.text_scale / 100)
@@ -477,6 +481,7 @@ do
       Score_engine.set_overlap(self.overlap)
       Score_engine.set_hide_empty(self.hide_empty)
       Score_engine.set_syllabic_beams(self.syllabic_beams)
+      Score_engine.set_transpose(self.transpose)
       return true
     end
     if reason == "visual" then
@@ -532,9 +537,13 @@ do
       icon = "appbar.settings",
       text = _("Score")
     }
-    local _list_0 = Settings.menu_items(function(reason)
+    local path_getter
+    path_getter = function()
+      return viewer.path
+    end
+    local _list_0 = Settings.menu_items((function(reason)
       return viewer:onScoreSettingsChanged(reason)
-    end)
+    end), path_getter)
     for _index_0 = 1, #_list_0 do
       local item = _list_0[_index_0]
       table.insert(score_tab, item)

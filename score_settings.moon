@@ -1,6 +1,7 @@
 -- Persistent settings for the score viewer: note/text size percentages,
 -- per-file part sizes, the LilyPond score choice, rotation, overlapping
--- systems, empty-stave hiding and the footer bar, stored in G_reader_settings.
+-- systems, empty-stave hiding, transposition and the footer bar, stored in
+-- G_reader_settings.
 --
 -- Values are integers in percent of the scoretk default size. Note and text
 -- sizes have their own bounds; the note percentage is also multiplied by
@@ -28,6 +29,7 @@ OVERLAP_KEY = "score_overlap"
 FOOTER_KEY = "score_footer_visible"
 HIDE_EMPTY_KEY = "score_hide_empty"
 SYLLABIC_BEAMS_KEY = "score_syllabic_beams"
+TRANSPOSE_KEY = "score_transpose"
 -- 100 % of the note setting means 0.7 on the engine side: the printed note
 -- size is too large on an e-reader.
 BASE_NOTE_SCALE = 0.7
@@ -46,6 +48,11 @@ OVERLAP_MIN = 0
 OVERLAP_MAX = 4
 OVERLAP_STEP = 1
 OVERLAP_DEFAULT = 0
+-- Engraved-pitch transposition, in signed semitones.
+TRANSPOSE_MIN = -12
+TRANSPOSE_MAX = 12
+TRANSPOSE_STEP = 1
+TRANSPOSE_DEFAULT = 0
 
 -- The four canonical modes, in clockwise order, as defined by
 -- base/ffi/framebuffer.lua (DEVICE_ROTATED_UPRIGHT / _CLOCKWISE /
@@ -84,6 +91,11 @@ clamp_overlap = (value) ->
   value = tonumber value
   return OVERLAP_DEFAULT unless value
   math.max OVERLAP_MIN, math.min OVERLAP_MAX, math.floor value
+
+clamp_transpose = (value) ->
+  value = tonumber value
+  return TRANSPOSE_DEFAULT unless value
+  math.max TRANSPOSE_MIN, math.min TRANSPOSE_MAX, math.floor value
 
 -- Whole saved map: path → { [index string] = percent }. readSetting returns the
 -- live table, so save_part_size edits it in place and writes it back after
@@ -239,14 +251,53 @@ save_syllabic_beams = (value) ->
   G_reader_settings\flush!
   value
 
+-- Transposition in semitones, keyed by score path like the part sizes: a
+-- shift meaningful for one score says nothing about another. An unset entry
+-- means 0, the engraved pitch.
+read_all_transpose = ->
+  all = G_reader_settings\readSetting TRANSPOSE_KEY
+  if type(all) == "table" then all else {}
+
+get_transpose = (path) ->
+  return TRANSPOSE_DEFAULT unless path
+  clamp_transpose read_all_transpose![path]
+
+save_transpose = (path, value) ->
+  return nil unless path
+  value = clamp_transpose value
+  all = read_all_transpose!
+  if value == TRANSPOSE_DEFAULT
+    all[path] = nil
+  else
+    all[path] = value
+  if next all
+    G_reader_settings\saveSetting TRANSPOSE_KEY, all
+  elseif G_reader_settings.delSetting
+    G_reader_settings\delSetting TRANSPOSE_KEY
+  else
+    G_reader_settings\saveSetting TRANSPOSE_KEY, all
+  G_reader_settings\flush!
+  value
+
+-- Signed semitone count for display: "0", "+2", "-3".
+format_transpose = (value) ->
+  value = tonumber(value) or 0
+  if value > 0 then "+#{value}" else "#{value}"
+
+transpose_label = (value) ->
+  value = tonumber(value) or 0
+  unit = if math.abs(value) == 1 then T("demi-ton") else T("demi-tons")
+  "#{T("Transposition")} : #{format_transpose value} #{unit}"
+
 local ^  -- forward declare M for the callbacks below
 
 M = {
-  :NOTE_KEY, :TEXT_KEY, :PARTS_KEY, :LY_SCORE_KEY, :ROTATION_KEY, :OVERLAP_KEY, :FOOTER_KEY, :HIDE_EMPTY_KEY, :SYLLABIC_BEAMS_KEY
+  :NOTE_KEY, :TEXT_KEY, :PARTS_KEY, :LY_SCORE_KEY, :ROTATION_KEY, :OVERLAP_KEY, :FOOTER_KEY, :HIDE_EMPTY_KEY, :SYLLABIC_BEAMS_KEY, :TRANSPOSE_KEY
   :BASE_NOTE_SCALE, :STEP, :DEFAULT
   :MIN_NOTE, :MAX_NOTE, :MIN_TEXT, :MAX_TEXT
   :PART_MIN, :PART_MAX, :PART_STEP
   :OVERLAP_MIN, :OVERLAP_MAX, :OVERLAP_STEP, :OVERLAP_DEFAULT
+  :TRANSPOSE_MIN, :TRANSPOSE_MAX, :TRANSPOSE_STEP, :TRANSPOSE_DEFAULT
 
   bounds: bounds
 
@@ -277,6 +328,9 @@ M = {
 
   get_syllabic_beams: get_syllabic_beams
   save_syllabic_beams: save_syllabic_beams
+
+  get_transpose: get_transpose
+  save_transpose: save_transpose
 
   is_lily_path: is_lily_path
   get_ly_score: get_ly_score
@@ -435,10 +489,33 @@ M = {
     UIManager\show dialog
     dialog
 
+  -- Engraved-pitch shift of one score, in semitones, as a SpinWidget. Apply
+  -- stores it for `path`; the layout event makes the viewer re-engrave.
+  show_transpose_spin: (path, on_change) ->
+    dialog = SpinWidget\new
+      modal: true
+      title_text: T("Transposition")
+      value: M.get_transpose path
+      value_min: TRANSPOSE_MIN
+      value_max: TRANSPOSE_MAX
+      value_step: TRANSPOSE_STEP
+      value_hold_step: TRANSPOSE_STEP
+      default_value: TRANSPOSE_DEFAULT
+      unit: T("demi-tons")
+      ok_text: T("Apply")
+      cancel_text: T("Close")
+      ok_always_enabled: true
+      callback: (spin) ->
+        M.save_transpose path, spin.value
+        on_change "layout" if on_change
+    UIManager\show dialog
+    dialog
+
   -- Shared menu items for the plugin's main-menu entry and the viewer's Score
   -- tab. `on_change(reason)` is "layout" when the engraved page must be
-  -- rebuilt, "visual" for the footer only.
-  menu_items: (on_change) ->
+  -- rebuilt, "visual" for the footer only. `get_path` returns the score path
+  -- the per-file items act on, or nil when no score is open.
+  menu_items: (on_change, get_path) ->
     {
       {
         text: T("Note size…")
@@ -469,6 +546,16 @@ M = {
         callback: ->
           M.save_syllabic_beams not M.get_syllabic_beams!
           on_change "layout" if on_change
+      }
+      {
+        text_func: ->
+          path = if get_path then get_path! else nil
+          transpose_label M.get_transpose path
+        enabled_func: -> get_path and get_path! != nil
+        callback: ->
+          path = get_path and get_path!
+          return unless path
+          M.show_transpose_spin path, on_change
       }
       {
         text: T("Show position bar")
